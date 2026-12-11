@@ -19,6 +19,7 @@ import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import com.lingolens.overlay.compat.CrashDiagnostics
@@ -26,24 +27,24 @@ import com.lingolens.overlay.compat.DeviceCompat
 import com.lingolens.overlay.data.SettingsRepository
 import com.lingolens.overlay.model.LanguageCatalog
 import com.lingolens.overlay.model.OverlayConfig
+import com.lingolens.overlay.model.OverlayFontFamily
+import com.lingolens.overlay.model.OverlayFontWeight
+import com.lingolens.overlay.model.OverlayTextColor
 import com.lingolens.overlay.model.OverlayThemePreset
 import com.lingolens.overlay.model.TextGranularity
+import com.lingolens.overlay.model.TextOutlineStyle
 import com.lingolens.overlay.model.TrackingProfile
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
  * Unobtrusive floating bubble + expandable real-time customization panel that sits above
- * browsers, games, and any other Android app so users can customize language, grey theme,
- * opacity, text size, Focus Box, and fluid tracking without leaving their app.
+ * browsers, games, and any other Android app so users can customize language, grey/seamless theme,
+ * solid 100% opacity, font family/weight/color/outline, text size, Focus Box, and fluid tracking
+ * without leaving their app.
  *
- * v1.1.0 fixes:
- * - Adds `FLAG_NOT_FOCUSABLE` to the expanded panel so opening it never steals window focus
- *   or drops Android 14–17 Single-App MediaProjection visibility.
- * - Guards slider drags (`isDraggingSlider`) so `updateConfig()` never tears down a `SeekBar`
- *   while the user's finger is actively moving it.
- * - Shows a compact live status line inside the floating panel so users can verify OCR & language
- *   status directly over their browser or game.
+ * Keeps `FLAG_NOT_FOCUSABLE` on the expanded panel (preventing Android 14–17 Single-App
+ * MediaProjection focus drops) and `isDraggingSlider` guards so SeekBars never rebuild mid-drag.
  */
 class FloatingWidgetController(
     private val context: Context,
@@ -64,6 +65,7 @@ class FloatingWidgetController(
 
     private var bubbleView: TextView? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
+    private var panelContainerView: ScrollView? = null
     private var panelView: LinearLayout? = null
     private var panelParams: WindowManager.LayoutParams? = null
     private var statusTextView: TextView? = null
@@ -172,10 +174,10 @@ class FloatingWidgetController(
             )
         }
         if (isPanelOpen) {
-            panelView?.let { pv ->
+            panelContainerView?.let { pv ->
                 panelParams?.let { pp ->
-                    val w = if (pv.width > 0) pv.width else dp(286)
-                    val h = if (pv.height > 0) pv.height else dp(380)
+                    val w = if (pv.width > 0) pv.width else dp(296)
+                    val h = if (pv.height > 0) pv.height else dp(440)
                     rects += RectF(
                         pp.x.toFloat(),
                         pp.y.toFloat(),
@@ -317,22 +319,36 @@ class FloatingWidgetController(
     private fun openPanel() {
         if (isPanelOpen) return
         wakeBubbleOpacity()
-        val panelWidth = dp(296).coerceAtMost((screenW - dp(24)).coerceAtLeast(dp(220)))
-        val container = LinearLayout(context).apply {
+        val panelWidth = dp(304).coerceAtMost((screenW - dp(20)).coerceAtLeast(dp(220)))
+        val maxPanelHeight = (screenH * 0.78f).roundToInt().coerceAtLeast(dp(260))
+
+        val inner = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+
+        val scroller = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = false
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(18).toFloat()
-                setColor(Color.argb(244, 15, 20, 30))
-                setStroke(dp(1), Color.argb(110, 148, 163, 184))
+                setColor(Color.argb(246, 15, 20, 30))
+                setStroke(dp(1), Color.argb(115, 148, 163, 184))
             }
             elevation = dp(10).toFloat()
+            addView(
+                inner,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
         }
 
         val bp = bubbleParams
-        val startX = ((screenW - panelWidth) / 2).coerceAtLeast(dp(12))
-        val startY = ((bp?.y ?: dp(140)) - dp(120)).coerceIn(dp(44), (screenH - dp(430)).coerceAtLeast(dp(44)))
+        val startX = ((screenW - panelWidth) / 2).coerceAtLeast(dp(10))
+        val estimatedHeight = dp(480).coerceAtMost(maxPanelHeight)
+        val startY = ((bp?.y ?: dp(140)) - dp(120)).coerceIn(dp(38), (screenH - estimatedHeight - dp(24)).coerceAtLeast(dp(38)))
 
         // FLAG_NOT_FOCUSABLE keeps the underlying browser/game focused and prevents
         // Android 14–17 Single-App MediaProjection visibility dropouts!
@@ -353,7 +369,7 @@ class FloatingWidgetController(
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         }
 
-        container.setOnTouchListener { _, event ->
+        scroller.setOnTouchListener { _, event ->
             if (event.action == MotionEvent.ACTION_OUTSIDE) {
                 closePanel()
                 true
@@ -362,14 +378,24 @@ class FloatingWidgetController(
             }
         }
 
-        panelView = container
+        panelContainerView = scroller
+        panelView = inner
         panelParams = params
         isPanelOpen = true
         rebuildPanelContents()
         runCatching {
-            windowManager.addView(container, params)
+            windowManager.addView(scroller, params)
+            // Constrain height neatly on landscape screens
+            scroller.post {
+                val p = panelParams ?: return@post
+                if (scroller.height > maxPanelHeight) {
+                    p.height = maxPanelHeight
+                    runCatching { windowManager.updateViewLayout(scroller, p) }
+                }
+            }
         }.onFailure { t ->
             isPanelOpen = false
+            panelContainerView = null
             panelView = null
             panelParams = null
             CrashDiagnostics.recordError(context, "FloatingWidget.openPanel", t)
@@ -381,9 +407,10 @@ class FloatingWidgetController(
         isPanelOpen = false
         isDraggingSlider = false
         statusTextView = null
-        panelView?.let { pv ->
+        panelContainerView?.let { pv ->
             runCatching { windowManager.removeView(pv) }
         }
+        panelContainerView = null
         panelView = null
         panelParams = null
         scheduleIdleDim()
@@ -465,7 +492,7 @@ class FloatingWidgetController(
         )
         root.addView(actions)
 
-        // 3. Asia-First Quick Language Picker Strip
+        // 3. Asia + Middle East + World Quick Language Picker Strip (includes FA, AR, TH, RU)
         root.addView(makeSectionLabel("Source Language → English"))
         val langScroll = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
@@ -488,8 +515,8 @@ class FloatingWidgetController(
         langScroll.addView(langRow)
         root.addView(langScroll)
 
-        // 4. Overlay Style Presets
-        root.addView(makeSectionLabel("Overlay Style"))
+        // 4. Overlay Style Presets (Seamless Color-Match, Auto Grey, Solid Dark, etc.)
+        root.addView(makeSectionLabel("Cover Style (No-Bleed Presets)"))
         val themeScroll = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
         }
@@ -510,17 +537,36 @@ class FloatingWidgetController(
         themeScroll.addView(themeRow)
         root.addView(themeScroll)
 
-        // 5. Live Opacity Slider (guarded against mid-drag teardown!)
-        val opacityPct = (config.backgroundOpacity * 100).roundToInt()
-        val opacityLabel = makeSectionLabel("Backdrop Opacity: $opacityPct%")
-        root.addView(opacityLabel)
+        // 5. Live Opacity Slider (20%..100% Solid + 1-tap Solid toggle!)
+        val opacityPct = (config.backgroundOpacity * 100).roundToInt().coerceIn(20, 100)
+        val isSolid = opacityPct >= 99
+        val opacityHeader = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val opacityLabel = makeSectionLabel(
+            if (isSolid) "Cover Opacity: 100% (Solid)" else "Cover Opacity: $opacityPct%"
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val solidToggle = makeChip(
+            label = if (isSolid) "Solid ON" else "100% Solid",
+            selected = isSolid
+        ) {
+            val target = if (isSolid) 0.88f else 1.00f
+            settingsRepository.update { it.copy(backgroundOpacity = target) }
+        }
+        opacityHeader.addView(opacityLabel)
+        opacityHeader.addView(solidToggle)
+        root.addView(opacityHeader)
+
         root.addView(SeekBar(context).apply {
-            max = 66 // 30..96
-            progress = (opacityPct - 30).coerceIn(0, 66)
+            max = 80 // 20..100
+            progress = (opacityPct - 20).coerceIn(0, 80)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    val pct = progress + 30
-                    opacityLabel.text = "Backdrop Opacity: $pct%"
+                    val pct = progress + 20
+                    opacityLabel.text = if (pct >= 99) "Cover Opacity: 100% (Solid)" else "Cover Opacity: $pct%"
                     if (fromUser) {
                         settingsRepository.update { it.copy(backgroundOpacity = pct / 100f) }
                     }
@@ -534,13 +580,13 @@ class FloatingWidgetController(
             })
         })
 
-        // 6. Live Text Scale Slider (guarded against mid-drag teardown!)
-        val scalePct = (config.textScale * 100).roundToInt()
+        // 6. Live Text Scale Slider (75%..145%, guarded against mid-drag teardown!)
+        val scalePct = (config.textScale * 100).roundToInt().coerceIn(75, 145)
         val scaleLabel = makeSectionLabel("Text Size: $scalePct%")
         root.addView(scaleLabel)
         root.addView(SeekBar(context).apply {
-            max = 65 // 75..140
-            progress = (scalePct - 75).coerceIn(0, 65)
+            max = 70 // 75..145
+            progress = (scalePct - 75).coerceIn(0, 70)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                     val pct = progress + 75
@@ -558,10 +604,70 @@ class FloatingWidgetController(
             })
         })
 
-        // 7. Tracking & Grouping quick toggles
+        // 7. Live Typography Quick-Cycle Controls (Font, Weight, Text Color, Outline)
+        root.addView(makeSectionLabel("Font & Anti-Bleed Readability"))
+        val fontRow1 = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(4), 0, dp(5))
+        }
+        fontRow1.addView(
+            makePillButton(
+                label = "Font: ${config.fontFamily.shortName}",
+                active = false,
+                weight = 1f
+            ) {
+                val entries = OverlayFontFamily.entries
+                val next = entries[(entries.indexOf(config.fontFamily) + 1) % entries.size]
+                settingsRepository.update { it.copy(fontFamily = next) }
+            }
+        )
+        fontRow1.addView(makeSpacer(dp(6)))
+        fontRow1.addView(
+            makePillButton(
+                label = "Wt: ${config.fontWeight.shortName}",
+                active = false,
+                weight = 1f
+            ) {
+                val entries = OverlayFontWeight.entries
+                val next = entries[(entries.indexOf(config.fontWeight) + 1) % entries.size]
+                settingsRepository.update { it.copy(fontWeight = next) }
+            }
+        )
+        root.addView(fontRow1)
+
+        val fontRow2 = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(6))
+        }
+        fontRow2.addView(
+            makePillButton(
+                label = "Color: ${config.textColor.shortName}",
+                active = config.textColor != OverlayTextColor.AUTO_CONTRAST,
+                weight = 1f
+            ) {
+                val entries = OverlayTextColor.entries
+                val next = entries[(entries.indexOf(config.textColor) + 1) % entries.size]
+                settingsRepository.update { it.copy(textColor = next) }
+            }
+        )
+        fontRow2.addView(makeSpacer(dp(6)))
+        fontRow2.addView(
+            makePillButton(
+                label = "Outline: ${config.outlineStyle.shortName}",
+                active = config.outlineStyle != TextOutlineStyle.NONE,
+                weight = 1f
+            ) {
+                val entries = TextOutlineStyle.entries
+                val next = entries[(entries.indexOf(config.outlineStyle) + 1) % entries.size]
+                settingsRepository.update { it.copy(outlineStyle = next) }
+            }
+        )
+        root.addView(fontRow2)
+
+        // 8. Tracking & Grouping quick toggles
         val bottomRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(8), 0, 0)
+            setPadding(0, dp(2), 0, 0)
         }
         bottomRow.addView(
             makePillButton(

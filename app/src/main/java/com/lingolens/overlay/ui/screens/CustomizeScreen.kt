@@ -1,7 +1,10 @@
 package com.lingolens.overlay.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -11,7 +14,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
@@ -25,14 +30,21 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.lingolens.overlay.model.CaptureStrategy
 import com.lingolens.overlay.model.OverlayConfig
+import com.lingolens.overlay.model.OverlayFontFamily
+import com.lingolens.overlay.model.OverlayFontWeight
+import com.lingolens.overlay.model.OverlayTextColor
 import com.lingolens.overlay.model.OverlayThemePreset
 import com.lingolens.overlay.model.TextGranularity
+import com.lingolens.overlay.model.TextOutlineStyle
 import com.lingolens.overlay.model.TrackingProfile
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -49,16 +61,98 @@ fun CustomizeScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(
-            text = "Overlay & Tracking",
+            text = "Overlay, Fonts & Tracking",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold
         )
 
-        // Live preview updates immediately as sliders & themes change
+        // Live preview updates immediately as fonts, outlines, colors & opacity change
         OverlayStylePreviewCard(config = config)
 
-        // 1. Theme Presets (Translucent Grey + Adaptive Contrast)
-        SectionCard(title = "Viewing Experience & Contrast") {
+        // 1. Font & Anti-Bleed Typography Customization
+        SectionCard(title = "Font & Readability Customization") {
+            Text(
+                text = "Font Family",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverlayFontFamily.entries.forEach { family ->
+                    FilterChip(
+                        selected = config.fontFamily == family,
+                        onClick = { onUpdateConfig { it.copy(fontFamily = family) } },
+                        label = { Text(family.displayName) }
+                    )
+                }
+            }
+
+            Text(
+                text = "Font Weight",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverlayFontWeight.entries.forEach { weight ->
+                    FilterChip(
+                        selected = config.fontWeight == weight,
+                        onClick = { onUpdateConfig { it.copy(fontWeight = weight) } },
+                        label = { Text(weight.shortName) }
+                    )
+                }
+            }
+
+            Text(
+                text = "Text Color",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverlayTextColor.entries.forEach { tc ->
+                    FilterChip(
+                        selected = config.textColor == tc,
+                        onClick = { onUpdateConfig { it.copy(textColor = tc) } },
+                        leadingIcon = tc.argb?.let { argb ->
+                            {
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(argb))
+                                        .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                                )
+                            }
+                        },
+                        label = { Text(tc.shortName) }
+                    )
+                }
+            }
+
+            Text(
+                text = "Text Outline (Prevents Ghosting & Bleed-Through)",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextOutlineStyle.entries.forEach { style ->
+                    FilterChip(
+                        selected = config.outlineStyle == style,
+                        onClick = { onUpdateConfig { it.copy(outlineStyle = style) } },
+                        label = { Text(style.displayName) }
+                    )
+                }
+            }
+
+            SliderRow(
+                label = "Translated Text Scale",
+                valueText = "${(config.textScale * 100).roundToInt()}%",
+                value = config.textScale,
+                range = 0.75f..1.45f,
+                onChange = { v -> onUpdateConfig { it.copy(textScale = v) } }
+            )
+        }
+
+        // 2. Cover Presets & Zero-Bleed Opacity
+        SectionCard(title = "Cover Backdrop & Zero-Bleed Opacity") {
             OverlayThemePreset.entries.forEach { preset ->
                 val selected = config.themePreset == preset
                 Card(
@@ -91,20 +185,36 @@ fun CustomizeScreen(
 
             Spacer(Modifier.height(4.dp))
 
+            val opacityPct = (config.backgroundOpacity * 100).roundToInt()
             SliderRow(
-                label = "Translucent Backdrop Opacity",
-                valueText = "${(config.backgroundOpacity * 100).roundToInt()}%",
-                value = config.backgroundOpacity,
-                range = 0.30f..0.96f,
+                label = "Cover Backdrop Opacity",
+                valueText = if (opacityPct >= 99) "100% (Solid • Zero Bleed)" else "$opacityPct%",
+                value = config.backgroundOpacity.coerceIn(0.20f, 1.00f),
+                range = 0.20f..1.00f,
                 onChange = { v -> onUpdateConfig { it.copy(backgroundOpacity = v) } }
             )
 
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    1.00f to "100% Solid (Zero Bleed)",
+                    0.95f to "95% Crisp",
+                    0.82f to "82% Frosted",
+                    0.65f to "65% Glass"
+                ).forEach { (presetOpacity, label) ->
+                    FilterChip(
+                        selected = abs(config.backgroundOpacity - presetOpacity) < 0.02f,
+                        onClick = { onUpdateConfig { it.copy(backgroundOpacity = presetOpacity) } },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
             SliderRow(
-                label = "Translated Text Scale",
-                valueText = "${(config.textScale * 100).roundToInt()}%",
-                value = config.textScale,
-                range = 0.75f..1.40f,
-                onChange = { v -> onUpdateConfig { it.copy(textScale = v) } }
+                label = "Cover Padding (Hides Foreign Dots & Accents)",
+                valueText = "${config.pillPaddingDp.roundToInt()} dp",
+                value = config.pillPaddingDp.coerceIn(2f, 12f),
+                range = 2f..12f,
+                onChange = { v -> onUpdateConfig { it.copy(pillPaddingDp = v) } }
             )
 
             SliderRow(
@@ -117,17 +227,17 @@ fun CustomizeScreen(
 
             ToggleRow(
                 title = "Subtle Rim Border",
-                subtitle = "Adds a crisp hairline border so grey pills stand out on busy game backgrounds",
+                subtitle = "Adds a crisp hairline border so pills stand out on busy game backgrounds",
                 checked = config.showBorderGlow,
                 onCheckedChange = { checked -> onUpdateConfig { it.copy(showBorderGlow = checked) } }
             )
         }
 
-        // 2. Fluid Tracking Engine
+        // 3. Fluid Tracking Engine
         SectionCard(title = "Fluid Text Tracking Engine") {
             ToggleRow(
-                title = "Fluid Optical-Flow Tracking",
-                subtitle = "Tracks scrolling web articles & moving game text at 60–120 FPS between OCR passes",
+                title = "Sub-Pixel Fluid Motion Tracking",
+                subtitle = "Active ~30–38 Hz sub-pixel optical flow + 120 Hz velocity prediction with async OCR latency compensation",
                 checked = config.fluidMotionTrackingEnabled,
                 onCheckedChange = { checked -> onUpdateConfig { it.copy(fluidMotionTrackingEnabled = checked) } }
             )
@@ -178,7 +288,7 @@ fun CustomizeScreen(
             }
         }
 
-        // 3. Usability & Extended Script OCR
+        // 4. Usability & Optional Cloud Override
         SectionCard(title = "Widget & Smart Filters") {
             ToggleRow(
                 title = "Auto-Dim Floating Bubble",
@@ -201,7 +311,7 @@ fun CustomizeScreen(
 
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Optional: Cloud Vision OCR Key (for Thai, Arabic, Cyrillic, Bengali, Tamil, Greek)",
+                text = "Optional: Cloud Vision OCR Key (Not required — all 54 languages including Persian, Arabic, Thai & Cyrillic now use free offline ML Kit + Tesseract 5 OCR)",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -209,7 +319,7 @@ fun CustomizeScreen(
                 value = config.cloudVisionApiKey,
                 onValueChange = { key -> onUpdateConfig { it.copy(cloudVisionApiKey = key) } },
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Leave blank for 100% free on-device OCR") },
+                placeholder = { Text("Leave blank for 100% free on-device offline OCR") },
                 visualTransformation = PasswordVisualTransformation(),
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp)

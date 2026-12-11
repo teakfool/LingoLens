@@ -15,7 +15,7 @@ enum class OcrScript(val displayName: String) {
     KOREAN("Korean"),
     DEVANAGARI("Devanagari"),
     LATIN("Latin"),
-    CLOUD_EXTENDED("Extended Script")
+    TESSERACT_OFFLINE("Tesseract 5 Offline")
 }
 
 data class SupportedLanguage(
@@ -25,13 +25,18 @@ data class SupportedLanguage(
     val region: LanguageRegion,
     val ocrScript: OcrScript,
     val mlKitTranslateCode: String,
-    val supportsOfflineOcr: Boolean,
-    val flagBadge: String
-)
+    val supportsOfflineOcr: Boolean = true,
+    val flagBadge: String,
+    /** Tesseract 5 `tessdata_fast` code for scripts outside ML Kit's 5 scripts (e.g. "fas" for Persian/Farsi). */
+    val tesseractCode: String? = null
+) {
+    val usesTesseractOcr: Boolean get() = tesseractCode != null
+}
 
 /**
- * Asia-first, then global language catalog covering all major languages in Asia
- * and major world languages supported by ML Kit On-Device Translation (59 languages).
+ * Asia-first, then global language catalog covering all 54 languages in the app.
+ * Every single language has BOTH full on-device offline OCR (ML Kit v2 or Tesseract 5.5.1)
+ * AND on-device offline ML Kit neural translation into English — zero API keys required!
  */
 object LanguageCatalog {
     const val AUTO_DETECT_CODE = "auto"
@@ -46,6 +51,9 @@ object LanguageCatalog {
         TranslateLanguage.INDONESIAN
     )
 
+    /** Tesseract models pre-bundled directly in `assets/tessdata/` for instant zero-download offline OCR. */
+    val BUNDLED_TESSDATA_CODES = setOf("fas", "ara", "tha", "rus")
+
     val allLanguages: List<SupportedLanguage> = listOf(
         // ============================================================
         // 1. MAJOR ASIAN LANGUAGES (Priority — Full On-Device OCR + Offline Translate)
@@ -57,7 +65,6 @@ object LanguageCatalog {
             region = LanguageRegion.ASIA_PRIORITY,
             ocrScript = OcrScript.JAPANESE,
             mlKitTranslateCode = TranslateLanguage.JAPANESE,
-            supportsOfflineOcr = true,
             flagBadge = "JA"
         ),
         SupportedLanguage(
@@ -67,7 +74,6 @@ object LanguageCatalog {
             region = LanguageRegion.ASIA_PRIORITY,
             ocrScript = OcrScript.CHINESE,
             mlKitTranslateCode = TranslateLanguage.CHINESE,
-            supportsOfflineOcr = true,
             flagBadge = "ZH"
         ),
         SupportedLanguage(
@@ -77,7 +83,6 @@ object LanguageCatalog {
             region = LanguageRegion.ASIA_PRIORITY,
             ocrScript = OcrScript.KOREAN,
             mlKitTranslateCode = TranslateLanguage.KOREAN,
-            supportsOfflineOcr = true,
             flagBadge = "KO"
         ),
         SupportedLanguage(
@@ -87,7 +92,6 @@ object LanguageCatalog {
             region = LanguageRegion.ASIA_PRIORITY,
             ocrScript = OcrScript.DEVANAGARI,
             mlKitTranslateCode = TranslateLanguage.HINDI,
-            supportsOfflineOcr = true,
             flagBadge = "HI"
         ),
         SupportedLanguage(
@@ -97,7 +101,6 @@ object LanguageCatalog {
             region = LanguageRegion.ASIA_PRIORITY,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.VIETNAMESE,
-            supportsOfflineOcr = true,
             flagBadge = "VI"
         ),
         SupportedLanguage(
@@ -107,7 +110,6 @@ object LanguageCatalog {
             region = LanguageRegion.ASIA_PRIORITY,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.INDONESIAN,
-            supportsOfflineOcr = true,
             flagBadge = "ID"
         ),
         SupportedLanguage(
@@ -117,7 +119,6 @@ object LanguageCatalog {
             region = LanguageRegion.ASIA_PRIORITY,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.MALAY,
-            supportsOfflineOcr = true,
             flagBadge = "MS"
         ),
         SupportedLanguage(
@@ -127,7 +128,6 @@ object LanguageCatalog {
             region = LanguageRegion.ASIA_PRIORITY,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.TAGALOG,
-            supportsOfflineOcr = true,
             flagBadge = "TL"
         ),
         SupportedLanguage(
@@ -137,103 +137,102 @@ object LanguageCatalog {
             region = LanguageRegion.ASIA_PRIORITY,
             ocrScript = OcrScript.DEVANAGARI,
             mlKitTranslateCode = TranslateLanguage.MARATHI,
-            supportsOfflineOcr = true,
             flagBadge = "MR"
         ),
 
         // ============================================================
         // 2. MORE ASIAN & MIDDLE EASTERN LANGUAGES
-        //    (Offline ML Kit Translation + Optional Cloud OCR for non-CJK/Devanagari scripts)
+        //    (Full On-Device Tesseract 5.5.1 Offline OCR + Offline ML Kit Translation!)
         // ============================================================
         SupportedLanguage(
-            code = "th",
-            name = "Thai",
-            nativeName = "ไทย",
+            code = "fa",
+            name = "Persian (Farsi)",
+            nativeName = "فارسی",
             region = LanguageRegion.ASIA_EXTENDED,
-            ocrScript = OcrScript.CLOUD_EXTENDED,
-            mlKitTranslateCode = TranslateLanguage.THAI,
-            supportsOfflineOcr = false,
-            flagBadge = "TH"
-        ),
-        SupportedLanguage(
-            code = "bn",
-            name = "Bengali",
-            nativeName = "বাংলা",
-            region = LanguageRegion.ASIA_EXTENDED,
-            ocrScript = OcrScript.CLOUD_EXTENDED,
-            mlKitTranslateCode = TranslateLanguage.BENGALI,
-            supportsOfflineOcr = false,
-            flagBadge = "BN"
-        ),
-        SupportedLanguage(
-            code = "ta",
-            name = "Tamil",
-            nativeName = "தமிழ்",
-            region = LanguageRegion.ASIA_EXTENDED,
-            ocrScript = OcrScript.CLOUD_EXTENDED,
-            mlKitTranslateCode = TranslateLanguage.TAMIL,
-            supportsOfflineOcr = false,
-            flagBadge = "TA"
-        ),
-        SupportedLanguage(
-            code = "te",
-            name = "Telugu",
-            nativeName = "తెలుగు",
-            region = LanguageRegion.ASIA_EXTENDED,
-            ocrScript = OcrScript.CLOUD_EXTENDED,
-            mlKitTranslateCode = TranslateLanguage.TELUGU,
-            supportsOfflineOcr = false,
-            flagBadge = "TE"
-        ),
-        SupportedLanguage(
-            code = "kn",
-            name = "Kannada",
-            nativeName = "ಕನ್ನಡ",
-            region = LanguageRegion.ASIA_EXTENDED,
-            ocrScript = OcrScript.CLOUD_EXTENDED,
-            mlKitTranslateCode = TranslateLanguage.KANNADA,
-            supportsOfflineOcr = false,
-            flagBadge = "KN"
-        ),
-        SupportedLanguage(
-            code = "gu",
-            name = "Gujarati",
-            nativeName = "ગુજરાતી",
-            region = LanguageRegion.ASIA_EXTENDED,
-            ocrScript = OcrScript.CLOUD_EXTENDED,
-            mlKitTranslateCode = TranslateLanguage.GUJARATI,
-            supportsOfflineOcr = false,
-            flagBadge = "GU"
-        ),
-        SupportedLanguage(
-            code = "ur",
-            name = "Urdu",
-            nativeName = "اردو",
-            region = LanguageRegion.ASIA_EXTENDED,
-            ocrScript = OcrScript.CLOUD_EXTENDED,
-            mlKitTranslateCode = TranslateLanguage.URDU,
-            supportsOfflineOcr = false,
-            flagBadge = "UR"
+            ocrScript = OcrScript.TESSERACT_OFFLINE,
+            mlKitTranslateCode = TranslateLanguage.PERSIAN,
+            flagBadge = "FA",
+            tesseractCode = "fas"
         ),
         SupportedLanguage(
             code = "ar",
             name = "Arabic",
             nativeName = "العربية",
             region = LanguageRegion.ASIA_EXTENDED,
-            ocrScript = OcrScript.CLOUD_EXTENDED,
+            ocrScript = OcrScript.TESSERACT_OFFLINE,
             mlKitTranslateCode = TranslateLanguage.ARABIC,
-            supportsOfflineOcr = false,
-            flagBadge = "AR"
+            flagBadge = "AR",
+            tesseractCode = "ara"
         ),
         SupportedLanguage(
-            code = "fa",
-            name = "Persian (Farsi)",
-            nativeName = "فارسی",
+            code = "th",
+            name = "Thai",
+            nativeName = "ไทย",
             region = LanguageRegion.ASIA_EXTENDED,
-            ocrScript = OcrScript.CLOUD_EXTENDED,
-            mlKitTranslateCode = TranslateLanguage.PERSIAN,
-            supportsOfflineOcr = false,
-            flagBadge = "FA"
+            ocrScript = OcrScript.TESSERACT_OFFLINE,
+            mlKitTranslateCode = TranslateLanguage.THAI,
+            flagBadge = "TH",
+            tesseractCode = "tha"
+        ),
+        SupportedLanguage(
+            code = "ur",
+            name = "Urdu",
+            nativeName = "اردو",
+            region = LanguageRegion.ASIA_EXTENDED,
+            ocrScript = OcrScript.TESSERACT_OFFLINE,
+            mlKitTranslateCode = TranslateLanguage.URDU,
+            flagBadge = "UR",
+            tesseractCode = "urd"
+        ),
+        SupportedLanguage(
+            code = "bn",
+            name = "Bengali",
+            nativeName = "বাংলা",
+            region = LanguageRegion.ASIA_EXTENDED,
+            ocrScript = OcrScript.TESSERACT_OFFLINE,
+            mlKitTranslateCode = TranslateLanguage.BENGALI,
+            flagBadge = "BN",
+            tesseractCode = "ben"
+        ),
+        SupportedLanguage(
+            code = "ta",
+            name = "Tamil",
+            nativeName = "தமிழ்",
+            region = LanguageRegion.ASIA_EXTENDED,
+            ocrScript = OcrScript.TESSERACT_OFFLINE,
+            mlKitTranslateCode = TranslateLanguage.TAMIL,
+            flagBadge = "TA",
+            tesseractCode = "tam"
+        ),
+        SupportedLanguage(
+            code = "te",
+            name = "Telugu",
+            nativeName = "తెలుగు",
+            region = LanguageRegion.ASIA_EXTENDED,
+            ocrScript = OcrScript.TESSERACT_OFFLINE,
+            mlKitTranslateCode = TranslateLanguage.TELUGU,
+            flagBadge = "TE",
+            tesseractCode = "tel"
+        ),
+        SupportedLanguage(
+            code = "kn",
+            name = "Kannada",
+            nativeName = "ಕನ್ನಡ",
+            region = LanguageRegion.ASIA_EXTENDED,
+            ocrScript = OcrScript.TESSERACT_OFFLINE,
+            mlKitTranslateCode = TranslateLanguage.KANNADA,
+            flagBadge = "KN",
+            tesseractCode = "kan"
+        ),
+        SupportedLanguage(
+            code = "gu",
+            name = "Gujarati",
+            nativeName = "ગુજરાતી",
+            region = LanguageRegion.ASIA_EXTENDED,
+            ocrScript = OcrScript.TESSERACT_OFFLINE,
+            mlKitTranslateCode = TranslateLanguage.GUJARATI,
+            flagBadge = "GU",
+            tesseractCode = "guj"
         ),
         SupportedLanguage(
             code = "tr",
@@ -242,7 +241,6 @@ object LanguageCatalog {
             region = LanguageRegion.ASIA_EXTENDED,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.TURKISH,
-            supportsOfflineOcr = true,
             flagBadge = "TR"
         ),
         SupportedLanguage(
@@ -250,20 +248,20 @@ object LanguageCatalog {
             name = "Hebrew",
             nativeName = "עברית",
             region = LanguageRegion.ASIA_EXTENDED,
-            ocrScript = OcrScript.CLOUD_EXTENDED,
+            ocrScript = OcrScript.TESSERACT_OFFLINE,
             mlKitTranslateCode = TranslateLanguage.HEBREW,
-            supportsOfflineOcr = false,
-            flagBadge = "HE"
+            flagBadge = "HE",
+            tesseractCode = "heb"
         ),
         SupportedLanguage(
             code = "ka",
             name = "Georgian",
             nativeName = "ქართული",
             region = LanguageRegion.ASIA_EXTENDED,
-            ocrScript = OcrScript.CLOUD_EXTENDED,
+            ocrScript = OcrScript.TESSERACT_OFFLINE,
             mlKitTranslateCode = TranslateLanguage.GEORGIAN,
-            supportsOfflineOcr = false,
-            flagBadge = "KA"
+            flagBadge = "KA",
+            tesseractCode = "kat"
         ),
 
         // ============================================================
@@ -276,7 +274,6 @@ object LanguageCatalog {
             region = LanguageRegion.EUROPE_AMERICAS,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.SPANISH,
-            supportsOfflineOcr = true,
             flagBadge = "ES"
         ),
         SupportedLanguage(
@@ -286,7 +283,6 @@ object LanguageCatalog {
             region = LanguageRegion.EUROPE_AMERICAS,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.FRENCH,
-            supportsOfflineOcr = true,
             flagBadge = "FR"
         ),
         SupportedLanguage(
@@ -296,7 +292,6 @@ object LanguageCatalog {
             region = LanguageRegion.EUROPE_AMERICAS,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.GERMAN,
-            supportsOfflineOcr = true,
             flagBadge = "DE"
         ),
         SupportedLanguage(
@@ -306,7 +301,6 @@ object LanguageCatalog {
             region = LanguageRegion.EUROPE_AMERICAS,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.PORTUGUESE,
-            supportsOfflineOcr = true,
             flagBadge = "PT"
         ),
         SupportedLanguage(
@@ -316,7 +310,6 @@ object LanguageCatalog {
             region = LanguageRegion.EUROPE_AMERICAS,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.ITALIAN,
-            supportsOfflineOcr = true,
             flagBadge = "IT"
         ),
         SupportedLanguage(
@@ -326,7 +319,6 @@ object LanguageCatalog {
             region = LanguageRegion.EUROPE_AMERICAS,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.DUTCH,
-            supportsOfflineOcr = true,
             flagBadge = "NL"
         ),
         SupportedLanguage(
@@ -336,7 +328,6 @@ object LanguageCatalog {
             region = LanguageRegion.EUROPE_AMERICAS,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.POLISH,
-            supportsOfflineOcr = true,
             flagBadge = "PL"
         ),
         SupportedLanguage(
@@ -346,7 +337,6 @@ object LanguageCatalog {
             region = LanguageRegion.EUROPE_AMERICAS,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.SWEDISH,
-            supportsOfflineOcr = true,
             flagBadge = "SV"
         ),
         SupportedLanguage(
@@ -356,7 +346,6 @@ object LanguageCatalog {
             region = LanguageRegion.EUROPE_AMERICAS,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.NORWEGIAN,
-            supportsOfflineOcr = true,
             flagBadge = "NO"
         ),
         SupportedLanguage(
@@ -366,7 +355,6 @@ object LanguageCatalog {
             region = LanguageRegion.EUROPE_AMERICAS,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.DANISH,
-            supportsOfflineOcr = true,
             flagBadge = "DA"
         ),
         SupportedLanguage(
@@ -376,7 +364,6 @@ object LanguageCatalog {
             region = LanguageRegion.EUROPE_AMERICAS,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.FINNISH,
-            supportsOfflineOcr = true,
             flagBadge = "FI"
         ),
         SupportedLanguage(
@@ -386,7 +373,6 @@ object LanguageCatalog {
             region = LanguageRegion.EUROPE_AMERICAS,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.CZECH,
-            supportsOfflineOcr = true,
             flagBadge = "CS"
         ),
         SupportedLanguage(
@@ -396,7 +382,6 @@ object LanguageCatalog {
             region = LanguageRegion.EUROPE_AMERICAS,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.ROMANIAN,
-            supportsOfflineOcr = true,
             flagBadge = "RO"
         ),
         SupportedLanguage(
@@ -406,7 +391,6 @@ object LanguageCatalog {
             region = LanguageRegion.EUROPE_AMERICAS,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.HUNGARIAN,
-            supportsOfflineOcr = true,
             flagBadge = "HU"
         ),
         SupportedLanguage(
@@ -416,7 +400,6 @@ object LanguageCatalog {
             region = LanguageRegion.EUROPE_AMERICAS,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.CROATIAN,
-            supportsOfflineOcr = true,
             flagBadge = "HR"
         ),
         SupportedLanguage(
@@ -426,7 +409,6 @@ object LanguageCatalog {
             region = LanguageRegion.EUROPE_AMERICAS,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.SLOVAK,
-            supportsOfflineOcr = true,
             flagBadge = "SK"
         ),
         SupportedLanguage(
@@ -436,7 +418,6 @@ object LanguageCatalog {
             region = LanguageRegion.EUROPE_AMERICAS,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.CATALAN,
-            supportsOfflineOcr = true,
             flagBadge = "CA"
         ),
         SupportedLanguage(
@@ -444,40 +425,40 @@ object LanguageCatalog {
             name = "Russian",
             nativeName = "Русский",
             region = LanguageRegion.EUROPE_AMERICAS,
-            ocrScript = OcrScript.CLOUD_EXTENDED,
+            ocrScript = OcrScript.TESSERACT_OFFLINE,
             mlKitTranslateCode = TranslateLanguage.RUSSIAN,
-            supportsOfflineOcr = false,
-            flagBadge = "RU"
+            flagBadge = "RU",
+            tesseractCode = "rus"
         ),
         SupportedLanguage(
             code = "uk",
             name = "Ukrainian",
             nativeName = "Українська",
             region = LanguageRegion.EUROPE_AMERICAS,
-            ocrScript = OcrScript.CLOUD_EXTENDED,
+            ocrScript = OcrScript.TESSERACT_OFFLINE,
             mlKitTranslateCode = TranslateLanguage.UKRAINIAN,
-            supportsOfflineOcr = false,
-            flagBadge = "UK"
+            flagBadge = "UK",
+            tesseractCode = "ukr"
         ),
         SupportedLanguage(
             code = "el",
             name = "Greek",
             nativeName = "Ελληνικά",
             region = LanguageRegion.EUROPE_AMERICAS,
-            ocrScript = OcrScript.CLOUD_EXTENDED,
+            ocrScript = OcrScript.TESSERACT_OFFLINE,
             mlKitTranslateCode = TranslateLanguage.GREEK,
-            supportsOfflineOcr = false,
-            flagBadge = "EL"
+            flagBadge = "EL",
+            tesseractCode = "ell"
         ),
         SupportedLanguage(
             code = "bg",
             name = "Bulgarian",
             nativeName = "Български",
             region = LanguageRegion.EUROPE_AMERICAS,
-            ocrScript = OcrScript.CLOUD_EXTENDED,
+            ocrScript = OcrScript.TESSERACT_OFFLINE,
             mlKitTranslateCode = TranslateLanguage.BULGARIAN,
-            supportsOfflineOcr = false,
-            flagBadge = "BG"
+            flagBadge = "BG",
+            tesseractCode = "bul"
         ),
 
         // ============================================================
@@ -490,7 +471,6 @@ object LanguageCatalog {
             region = LanguageRegion.GLOBAL_OTHER,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.SWAHILI,
-            supportsOfflineOcr = true,
             flagBadge = "SW"
         ),
         SupportedLanguage(
@@ -500,7 +480,6 @@ object LanguageCatalog {
             region = LanguageRegion.GLOBAL_OTHER,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.AFRIKAANS,
-            supportsOfflineOcr = true,
             flagBadge = "AF"
         ),
         SupportedLanguage(
@@ -510,7 +489,6 @@ object LanguageCatalog {
             region = LanguageRegion.GLOBAL_OTHER,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.ESTONIAN,
-            supportsOfflineOcr = true,
             flagBadge = "ET"
         ),
         SupportedLanguage(
@@ -520,7 +498,6 @@ object LanguageCatalog {
             region = LanguageRegion.GLOBAL_OTHER,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.LITHUANIAN,
-            supportsOfflineOcr = true,
             flagBadge = "LT"
         ),
         SupportedLanguage(
@@ -530,7 +507,6 @@ object LanguageCatalog {
             region = LanguageRegion.GLOBAL_OTHER,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.LATVIAN,
-            supportsOfflineOcr = true,
             flagBadge = "LV"
         ),
         SupportedLanguage(
@@ -540,7 +516,6 @@ object LanguageCatalog {
             region = LanguageRegion.GLOBAL_OTHER,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.SLOVENIAN,
-            supportsOfflineOcr = true,
             flagBadge = "SL"
         ),
         SupportedLanguage(
@@ -550,7 +525,6 @@ object LanguageCatalog {
             region = LanguageRegion.GLOBAL_OTHER,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.ALBANIAN,
-            supportsOfflineOcr = true,
             flagBadge = "SQ"
         ),
         SupportedLanguage(
@@ -560,7 +534,6 @@ object LanguageCatalog {
             region = LanguageRegion.GLOBAL_OTHER,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.ICELANDIC,
-            supportsOfflineOcr = true,
             flagBadge = "IS"
         ),
         SupportedLanguage(
@@ -570,7 +543,6 @@ object LanguageCatalog {
             region = LanguageRegion.GLOBAL_OTHER,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.WELSH,
-            supportsOfflineOcr = true,
             flagBadge = "CY"
         ),
         SupportedLanguage(
@@ -580,7 +552,6 @@ object LanguageCatalog {
             region = LanguageRegion.GLOBAL_OTHER,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.IRISH,
-            supportsOfflineOcr = true,
             flagBadge = "GA"
         ),
         SupportedLanguage(
@@ -590,7 +561,6 @@ object LanguageCatalog {
             region = LanguageRegion.GLOBAL_OTHER,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.HAITIAN_CREOLE,
-            supportsOfflineOcr = true,
             flagBadge = "HT"
         ),
         SupportedLanguage(
@@ -600,17 +570,17 @@ object LanguageCatalog {
             region = LanguageRegion.GLOBAL_OTHER,
             ocrScript = OcrScript.LATIN,
             mlKitTranslateCode = TranslateLanguage.MALTESE,
-            supportsOfflineOcr = true,
             flagBadge = "MT"
         )
     )
 
     private val byCodeMap: Map<String, SupportedLanguage> = allLanguages.associateBy { it.code }
+    private val byMlKitMap: Map<String, SupportedLanguage> = allLanguages.associateBy { it.mlKitTranslateCode.lowercase() }
 
     fun findByCode(code: String?): SupportedLanguage? {
         if (code.isNullOrBlank()) return null
         val normalized = code.lowercase().substringBefore('-').substringBefore('_')
-        return byCodeMap[normalized]
+        return byCodeMap[normalized] ?: byMlKitMap[normalized]
     }
 
     fun byRegion(region: LanguageRegion): List<SupportedLanguage> =
@@ -626,8 +596,8 @@ object LanguageCatalog {
         return findByCode(code)?.flagBadge ?: code.uppercase()
     }
 
-    /** Quick-pick languages pinned to the floating in-game/browser widget bar (Asia-first!). */
+    /** Quick-pick languages pinned to the floating in-game/browser widget bar (Asia + Middle East + World). */
     val quickWidgetLanguageCodes = listOf(
-        AUTO_DETECT_CODE, "ja", "zh", "ko", "hi", "vi", "id", "es", "fr", "de", "pt", "it"
+        AUTO_DETECT_CODE, "ja", "zh", "ko", "hi", "fa", "ar", "th", "vi", "id", "ru", "es", "fr", "de", "pt", "it"
     )
 }

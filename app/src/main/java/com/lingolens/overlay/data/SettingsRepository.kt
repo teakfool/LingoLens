@@ -13,8 +13,12 @@ import com.lingolens.overlay.model.LanguageCatalog
 import com.lingolens.overlay.model.NormalizedRegion
 import com.lingolens.overlay.model.OcrScript
 import com.lingolens.overlay.model.OverlayConfig
+import com.lingolens.overlay.model.OverlayFontFamily
+import com.lingolens.overlay.model.OverlayFontWeight
+import com.lingolens.overlay.model.OverlayTextColor
 import com.lingolens.overlay.model.OverlayThemePreset
 import com.lingolens.overlay.model.TextGranularity
+import com.lingolens.overlay.model.TextOutlineStyle
 import com.lingolens.overlay.model.TrackingProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,7 +42,12 @@ class SettingsRepository(private val context: Context) {
         val AUTO_ASIA_SCRIPT = stringPreferencesKey("auto_asia_script")
         val THEME_PRESET = stringPreferencesKey("theme_preset")
         val BG_OPACITY = floatPreferencesKey("bg_opacity")
+        val FONT_FAMILY = stringPreferencesKey("font_family")
+        val FONT_WEIGHT = stringPreferencesKey("font_weight")
+        val TEXT_COLOR = stringPreferencesKey("text_color")
+        val OUTLINE_STYLE = stringPreferencesKey("outline_style")
         val TEXT_SCALE = floatPreferencesKey("text_scale")
+        val PILL_PADDING = floatPreferencesKey("pill_padding")
         val CORNER_RADIUS = floatPreferencesKey("corner_radius")
         val GRANULARITY = stringPreferencesKey("granularity")
         val TRACKING_PROFILE = stringPreferencesKey("tracking_profile")
@@ -62,8 +71,13 @@ class SettingsRepository(private val context: Context) {
                 targetLanguageCode = "en",
                 autoDetectPrimaryAsiaScript = parseEnum(prefs[Keys.AUTO_ASIA_SCRIPT], OcrScript.JAPANESE),
                 themePreset = parseEnum(prefs[Keys.THEME_PRESET], OverlayThemePreset.ADAPTIVE_FROSTED),
-                backgroundOpacity = (prefs[Keys.BG_OPACITY] ?: 0.82f).coerceIn(0.30f, 0.96f),
-                textScale = (prefs[Keys.TEXT_SCALE] ?: 1.0f).coerceIn(0.75f, 1.40f),
+                backgroundOpacity = (prefs[Keys.BG_OPACITY] ?: 0.95f).coerceIn(0.20f, 1.00f),
+                fontFamily = parseEnum(prefs[Keys.FONT_FAMILY], OverlayFontFamily.SANS_CLEAN),
+                fontWeight = parseEnum(prefs[Keys.FONT_WEIGHT], OverlayFontWeight.SEMI_BOLD),
+                textColor = parseEnum(prefs[Keys.TEXT_COLOR], OverlayTextColor.AUTO_CONTRAST),
+                outlineStyle = parseEnum(prefs[Keys.OUTLINE_STYLE], TextOutlineStyle.CRISP),
+                textScale = (prefs[Keys.TEXT_SCALE] ?: 1.0f).coerceIn(0.75f, 1.45f),
+                pillPaddingDp = (prefs[Keys.PILL_PADDING] ?: 5.5f).coerceIn(2f, 12f),
                 cornerRadiusDp = (prefs[Keys.CORNER_RADIUS] ?: 7f).coerceIn(2f, 16f),
                 granularity = parseEnum(prefs[Keys.GRANULARITY], TextGranularity.LINE),
                 trackingProfile = parseEnum(prefs[Keys.TRACKING_PROFILE], TrackingProfile.BALANCED),
@@ -94,8 +108,13 @@ class SettingsRepository(private val context: Context) {
                 prefs[Keys.SOURCE_LANG] = next.sourceLanguageCode
                 prefs[Keys.AUTO_ASIA_SCRIPT] = next.autoDetectPrimaryAsiaScript.name
                 prefs[Keys.THEME_PRESET] = next.themePreset.name
-                prefs[Keys.BG_OPACITY] = next.backgroundOpacity.coerceIn(0.30f, 0.96f)
-                prefs[Keys.TEXT_SCALE] = next.textScale.coerceIn(0.75f, 1.40f)
+                prefs[Keys.BG_OPACITY] = next.backgroundOpacity.coerceIn(0.20f, 1.00f)
+                prefs[Keys.FONT_FAMILY] = next.fontFamily.name
+                prefs[Keys.FONT_WEIGHT] = next.fontWeight.name
+                prefs[Keys.TEXT_COLOR] = next.textColor.name
+                prefs[Keys.OUTLINE_STYLE] = next.outlineStyle.name
+                prefs[Keys.TEXT_SCALE] = next.textScale.coerceIn(0.75f, 1.45f)
+                prefs[Keys.PILL_PADDING] = next.pillPaddingDp.coerceIn(2f, 12f)
                 prefs[Keys.CORNER_RADIUS] = next.cornerRadiusDp.coerceIn(2f, 16f)
                 prefs[Keys.GRANULARITY] = next.granularity.name
                 prefs[Keys.TRACKING_PROFILE] = next.trackingProfile.name

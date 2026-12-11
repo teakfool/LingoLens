@@ -18,6 +18,7 @@ dependencyResolutionManagement {
     repositories {
         google()
         maven("https://maven-central.storage-download.googleapis.com/maven2/")
+        maven("https://jitpack.io")
         mavenCentral()
     }
 }

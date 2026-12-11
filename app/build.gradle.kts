@@ -14,8 +14,8 @@ android {
         // and the 3 newest Android versions: Android 15 (35), Android 16 (36), Android 17 (37).
         minSdk = 33
         targetSdk = 37
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -111,6 +111,9 @@ dependencies {
     implementation(libs.mlkit.text.recognition.korean)
     implementation(libs.mlkit.text.recognition.devanagari)
     implementation(libs.mlkit.language.id)
+
+    // 16 KB-aligned Tesseract 5.5.1 offline OCR (Persian/Farsi, Arabic, Urdu, Thai, Cyrillic, Greek, Hebrew, Indic, Georgian)
+    implementation(libs.tesseract4android)
 
     // On-device offline neural translation (59 languages including major Asian & global languages)
     implementation(libs.mlkit.translate)

@@ -1,42 +1,95 @@
 package com.lingolens.overlay.model
 
+import android.graphics.Color
 import android.graphics.RectF
 
 /**
  * Visual styling presets for translated text pills overlaid on live content.
- * Defaults to [ADAPTIVE_FROSTED] which samples underlying pixel luminance behind each
- * word/line to pick translucent dark-grey + white text or light-grey + black text automatically.
  */
 enum class OverlayThemePreset(
     val displayName: String,
     val shortName: String,
     val description: String
 ) {
+    NATIVE_SEAMLESS_COVER(
+        displayName = "Seamless Color-Match (No Bleed)",
+        shortName = "Seamless",
+        description = "Samples exact background color behind each word and draws an opaque matching cover with high-contrast text — zero text bleed-through."
+    ),
     ADAPTIVE_FROSTED(
         displayName = "Adaptive Grey (Auto)",
         shortName = "Auto Grey",
-        description = "Samples screen brightness behind each word: frosted charcoal + white text on dark scenes, translucent silver-grey + black text on light pages."
+        description = "Samples screen brightness behind each word: solid/tinted charcoal + crisp white text on dark scenes, silver-grey + black text on light pages."
+    ),
+    SOLID_DARK_SLATE(
+        displayName = "Solid Charcoal + Crisp Text",
+        shortName = "Solid Dark",
+        description = "Opaque dark charcoal cover that completely blocks underlying text bleed-through — crispest readability on games & web."
     ),
     FROSTED_DARK_GREY(
         displayName = "Translucent Charcoal + White",
         shortName = "Dark Grey",
-        description = "Semi-transparent dark grey pill with crisp white text and soft shadow — ideal for games & dark mode."
+        description = "High-opacity dark grey pill with white text and crisp stroke outline."
     ),
     FROSTED_LIGHT_GREY(
-        displayName = "Translucent Silver + Black",
+        displayName = "Light Silver + Jet Black",
         shortName = "Light Grey",
-        description = "Soft translucent light grey pill with deep charcoal-black text — ideal for bright web articles & manga."
+        description = "Clean silver-grey pill with deep jet-black text — ideal for bright web articles & manga."
     ),
     GAMING_HIGH_CONTRAST(
         displayName = "Gaming High Contrast",
         shortName = "Game HC",
-        description = "Deeper slate backdrop with crisp bold white text and bright rim border to cut through busy game VFX."
+        description = "Deep opaque obsidian backdrop with bold outlined text and bright border to cut through busy game VFX."
     ),
     MINIMAL_SUBTITLE(
-        displayName = "Minimal Glass",
+        displayName = "Minimal Outlined Subtitles",
         shortName = "Minimal",
-        description = "Ultra-subtle translucent smoke backing with shadowed white text for minimal visual footprint."
+        description = "Lighter smoke backing paired with heavy crisp text outlines so letters stay readable without heavy boxes."
     )
+}
+
+/**
+ * Font family choices for translated overlay typography.
+ */
+enum class OverlayFontFamily(val displayName: String, val shortName: String) {
+    SANS_CLEAN("Clean Sans-Serif", "Sans"),
+    CONDENSED("Condensed (Fits More Text)", "Condensed"),
+    SERIF("Editorial Serif", "Serif"),
+    MONOSPACE("Gaming Monospace", "Mono"),
+    ROUNDED("Soft Casual", "Casual")
+}
+
+/**
+ * True variable font weight (400–800) supported natively on Android 13–17.
+ */
+enum class OverlayFontWeight(val displayName: String, val shortName: String, val weightValue: Int) {
+    REGULAR("Regular (400)", "Regular", 400),
+    MEDIUM("Medium (500)", "Medium", 500),
+    SEMI_BOLD("Semi-Bold (600)", "SemiBold", 600),
+    BOLD("Bold (700)", "Bold", 700),
+    EXTRA_BOLD("Extra Bold (800)", "ExtraBold", 800)
+}
+
+/**
+ * Custom translated text color presets (Auto adapts to dark vs light backdrop).
+ */
+enum class OverlayTextColor(val displayName: String, val shortName: String, val argb: Int?) {
+    AUTO_CONTRAST("Auto Contrast (White / Black)", "Auto", null),
+    PURE_WHITE("Pure White", "White", 0xFFFFFFFF.toInt()),
+    WARM_CREAM("Warm Cream (Easy Eyes)", "Cream", 0xFFFEF3C7.toInt()),
+    SOFT_YELLOW("Subtitle Yellow", "Yellow", 0xFFFDE047.toInt()),
+    CYAN_ICE("Cyan Ice", "Cyan", 0xFF7DD3FC.toInt()),
+    MINT_GREEN("Mint Green", "Mint", 0xFF86EFAC.toInt()),
+    JET_BLACK("Jet Black", "Black", 0xFF0A0C12.toInt())
+}
+
+/**
+ * Crisp two-pass stroke outline drawn behind text glyphs so letters never blend into background text.
+ */
+enum class TextOutlineStyle(val displayName: String, val shortName: String, val strokeDp: Float) {
+    NONE("None", "Off", 0f),
+    CRISP("Crisp Outline", "Crisp", 1.8f),
+    HEAVY("Heavy Outline (Games)", "Heavy", 3.0f)
 }
 
 /**
@@ -49,44 +102,44 @@ enum class TextGranularity(val displayName: String, val shortName: String) {
 }
 
 /**
- * Balances fluid tracking responsiveness against battery life on 120 Hz displays (e.g. S25 Ultra).
- * All profiles automatically drop to [idlePollIntervalMs] with zero optical-flow/OCR work
- * whenever the screen pixels are static.
+ * Balances fluid motion-tracking accuracy against battery life on 120 Hz displays (e.g. S25 Ultra).
+ * All profiles automatically enter Active Motion Burst mode (~30 Hz) ONLY while pixels are moving,
+ * and drop to [idlePollIntervalMs] with zero optical-flow/OCR work when the screen is static.
  */
 enum class TrackingProfile(
     val displayName: String,
     val shortName: String,
     val ocrIntervalMs: Long,
-    val motionSampleIntervalMs: Long,
+    val activeMotionIntervalMs: Long,
     val idlePollIntervalMs: Long,
     val springStiffness: Float,
     val sceneChangeThreshold: Float
 ) {
     BALANCED(
-        displayName = "Balanced (Recommended)",
+        displayName = "Balanced Fluid (Recommended)",
         shortName = "Balanced",
-        ocrIntervalMs = 750L,
-        motionSampleIntervalMs = 100L,
+        ocrIntervalMs = 580L,
+        activeMotionIntervalMs = 34L, // ~30 Hz during scroll/motion, drops to 300ms when static!
         idlePollIntervalMs = 300L,
-        springStiffness = 24f,
+        springStiffness = 34f,
         sceneChangeThreshold = 0.055f
     ),
     GAMING_FLUID(
-        displayName = "Fluid Gaming (Fast Motion)",
+        displayName = "Ultra-Fluid Gaming (Fast Lock)",
         shortName = "Fluid",
-        ocrIntervalMs = 480L,
-        motionSampleIntervalMs = 60L,
+        ocrIntervalMs = 400L,
+        activeMotionIntervalMs = 26L, // ~38 Hz during active game motion!
         idlePollIntervalMs = 220L,
-        springStiffness = 30f,
+        springStiffness = 44f,
         sceneChangeThreshold = 0.045f
     ),
     BATTERY_SAVER(
         displayName = "Ultra Low Battery (Reading)",
         shortName = "Eco",
-        ocrIntervalMs = 1300L,
-        motionSampleIntervalMs = 180L,
+        ocrIntervalMs = 1100L,
+        activeMotionIntervalMs = 66L,
         idlePollIntervalMs = 450L,
-        springStiffness = 18f,
+        springStiffness = 24f,
         sceneChangeThreshold = 0.08f
     )
 }
@@ -130,8 +183,13 @@ data class OverlayConfig(
     val targetLanguageCode: String = "en",
     val autoDetectPrimaryAsiaScript: OcrScript = OcrScript.JAPANESE,
     val themePreset: OverlayThemePreset = OverlayThemePreset.ADAPTIVE_FROSTED,
-    val backgroundOpacity: Float = 0.82f, // 0.30f .. 0.96f
-    val textScale: Float = 1.0f,          // 0.75f .. 1.40f
+    val backgroundOpacity: Float = 0.95f, // 0.20f .. 1.00f (default 95% prevents bleed-through!)
+    val fontFamily: OverlayFontFamily = OverlayFontFamily.SANS_CLEAN,
+    val fontWeight: OverlayFontWeight = OverlayFontWeight.SEMI_BOLD,
+    val textColor: OverlayTextColor = OverlayTextColor.AUTO_CONTRAST,
+    val outlineStyle: TextOutlineStyle = TextOutlineStyle.CRISP,
+    val textScale: Float = 1.0f,          // 0.75f .. 1.45f
+    val pillPaddingDp: Float = 5.5f,      // 2f .. 12f extra cover padding over source text
     val cornerRadiusDp: Float = 7f,       // 2f .. 16f
     val granularity: TextGranularity = TextGranularity.LINE,
     val trackingProfile: TrackingProfile = TrackingProfile.BALANCED,
@@ -153,6 +211,7 @@ data class DetectedTextBox(
     val screenRect: RectF,
     val detectedLanguageTag: String? = null,
     val backgroundLuminance: Float = 0.25f, // 0f = pitch black, 1f = pure white
+    val backgroundColorRgb: Int = 0xFF1C2028.toInt(),
     val scriptHint: OcrScript = OcrScript.LATIN
 )
 
@@ -167,6 +226,7 @@ data class TrackedOverlay(
     val targetRect: RectF,
     val displayRect: RectF,
     val backgroundLuminance: Float,
+    val backgroundColorRgb: Int,
     val alpha: Float = 0f,
     val targetAlpha: Float = 1f,
     val velocityX: Float = 0f,

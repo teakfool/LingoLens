@@ -90,7 +90,7 @@ fun LanguagesScreen(
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "Starts with all major Asian languages, plus global languages worldwide. All offline models run locally on-device.",
+                text = "All 54 languages include on-device offline OCR (ML Kit v2 + Tesseract 5) and offline neural translation to English.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -178,7 +178,7 @@ fun LanguagesScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Auto-Detect Language", fontWeight = FontWeight.Bold)
                             Text(
-                                "Auto-identifies Asian & Latin languages on screen",
+                                "Auto-identifies Asian, Persian/Arabic, Thai, Cyrillic & Latin scripts",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -190,7 +190,7 @@ fun LanguagesScreen(
 
                     if (isAuto) {
                         Text(
-                            text = "Primary Asian OCR Script (also recognizes Latin/European simultaneously):",
+                            text = "Primary Asian OCR Script (also recognizes Latin/European & downloaded Tesseract scripts):",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -220,7 +220,7 @@ fun LanguagesScreen(
                 value = query,
                 onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Search Japanese, Korean, Hindi, Spanish…") },
+                placeholder = { Text("Search Persian (Farsi), Japanese, Korean, Arabic, Thai…") },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp)
@@ -332,7 +332,12 @@ private fun LanguageRowCard(
                     text = buildString {
                         append(lang.nativeName)
                         append(" • ")
-                        append(if (lang.supportsOfflineOcr) "On-device OCR" else "Offline Translate + Cloud OCR")
+                        val tessCode = lang.tesseractCode
+                        when {
+                            tessCode == null -> append("Offline OCR (ML Kit)")
+                            tessCode in LanguageCatalog.BUNDLED_TESSDATA_CODES -> append("Offline OCR (Tesseract 5 • Bundled)")
+                            else -> append("Offline OCR (Tesseract 5)")
+                        }
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant

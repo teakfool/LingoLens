@@ -48,18 +48,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lingolens.overlay.compat.DeviceCompat
 import com.lingolens.overlay.model.LanguageCatalog
 import com.lingolens.overlay.model.OverlayConfig
+import com.lingolens.overlay.model.OverlayFontFamily
 import com.lingolens.overlay.model.OverlayThemePreset
 import com.lingolens.overlay.model.ServiceRuntimeState
+import com.lingolens.overlay.model.TextOutlineStyle
 import com.lingolens.overlay.ui.PermissionSnapshot
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 @Composable
 fun DashboardScreen(
@@ -109,12 +118,12 @@ fun DashboardScreen(
                 }
                 Column {
                     Text(
-                        text = "LingoLens v1.1",
+                        text = "LingoLens v1.2",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Live Screen Overlay Translator • Bundled 5-Script OCR",
+                        text = "Live Overlay Translator • All 54 Languages Offline (ML Kit + Tesseract 5)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -417,7 +426,7 @@ fun DashboardScreen(
                 )
 
                 Text(
-                    text = "Offline translation models installed: $downloadedCount • All 5 OCR script engines (Japanese, Chinese, Korean, Devanagari, Latin) are bundled offline.",
+                    text = "Offline translation models installed: $downloadedCount • All 54 languages include offline OCR (ML Kit v2 + Tesseract 5 with Persian, Arabic, Thai & Russian pre-bundled).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -506,6 +515,7 @@ private fun PermissionRow(
 
 @Composable
 fun OverlayStylePreviewCard(config: OverlayConfig) {
+    val opacityPct = (config.backgroundOpacity * 100).roundToInt()
     Card(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -515,9 +525,14 @@ fun OverlayStylePreviewCard(config: OverlayConfig) {
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "Live Appearance Preview (${config.themePreset.shortName})",
+                text = "Live Preview (${config.themePreset.shortName} • ${config.fontFamily.shortName} • $opacityPct%)",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "Underlying foreign glyphs sit directly behind each pill so you can verify zero bleed-through live.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             Row(
@@ -527,6 +542,7 @@ fun OverlayStylePreviewCard(config: OverlayConfig) {
                 PreviewSceneBox(
                     sceneLabel = "Game Scene (Dark)",
                     bgBrush = Brush.linearGradient(listOf(Color(0xFF172033), Color(0xFF28193B))),
+                    sampledSurfaceColor = Color(0xFF1F1D37),
                     originalSample = "必殺技を発動しますか？",
                     translatedSample = "Activate Ultimate Skill?",
                     sceneIsLight = false,
@@ -534,10 +550,11 @@ fun OverlayStylePreviewCard(config: OverlayConfig) {
                     modifier = Modifier.weight(1f)
                 )
                 PreviewSceneBox(
-                    sceneLabel = "Browser Article (Light)",
+                    sceneLabel = "Article (Light • Farsi)",
                     bgBrush = Brush.linearGradient(listOf(Color(0xFFF1F5F9), Color(0xFFE2E8F0))),
-                    originalSample = "오늘의 주요 뉴스 요약",
-                    translatedSample = "Today's Top News Summary",
+                    sampledSurfaceColor = Color(0xFFEAEFF5),
+                    originalSample = "سلام، به دنیای جدید خوش آمدید",
+                    translatedSample = "Welcome to the New World",
                     sceneIsLight = true,
                     config = config,
                     modifier = Modifier.weight(1f)
@@ -551,28 +568,75 @@ fun OverlayStylePreviewCard(config: OverlayConfig) {
 private fun PreviewSceneBox(
     sceneLabel: String,
     bgBrush: Brush,
+    sampledSurfaceColor: Color,
     originalSample: String,
     translatedSample: String,
     sceneIsLight: Boolean,
     config: OverlayConfig,
     modifier: Modifier = Modifier
 ) {
-    val useLightPill = when (config.themePreset) {
+    val userOpacity = config.backgroundOpacity.coerceIn(0.20f, 1.00f)
+    val effectiveOpacity = when (config.themePreset) {
+        OverlayThemePreset.NATIVE_SEAMLESS_COVER -> max(0.96f, userOpacity)
+        OverlayThemePreset.MINIMAL_SUBTITLE -> (userOpacity * 0.70f).coerceIn(0.15f, 0.92f)
+        else -> userOpacity
+    }
+
+    val isLightCover = when (config.themePreset) {
+        OverlayThemePreset.NATIVE_SEAMLESS_COVER -> sceneIsLight
         OverlayThemePreset.ADAPTIVE_FROSTED -> sceneIsLight
         OverlayThemePreset.FROSTED_LIGHT_GREY -> true
         else -> false
     }
-    val pillBg = if (useLightPill) {
-        Color(0xFFDDE2EA).copy(alpha = config.backgroundOpacity)
-    } else {
-        Color(0xFF1E222A).copy(alpha = config.backgroundOpacity)
+
+    val baseBgColor = when (config.themePreset) {
+        OverlayThemePreset.NATIVE_SEAMLESS_COVER -> sampledSurfaceColor
+        OverlayThemePreset.SOLID_DARK_SLATE -> Color(0xFF161920)
+        OverlayThemePreset.GAMING_HIGH_CONTRAST -> Color(0xFF0E1118)
+        OverlayThemePreset.MINIMAL_SUBTITLE -> Color(0xFF14171E)
+        OverlayThemePreset.FROSTED_LIGHT_GREY -> Color(0xFFE8ECF2)
+        OverlayThemePreset.FROSTED_DARK_GREY -> Color(0xFF1C2028)
+        OverlayThemePreset.ADAPTIVE_FROSTED -> if (sceneIsLight) Color(0xFFE8ECF2) else Color(0xFF1C2028)
     }
-    val pillText = if (useLightPill) Color(0xFF0F1218) else Color(0xFFF8FAFC)
-    val pillBorder = if (useLightPill) Color(0xFF475569).copy(alpha = 0.4f) else Color(0xFFCBD5E1).copy(alpha = 0.35f)
+
+    val pillBg = baseBgColor.copy(alpha = effectiveOpacity)
+    val autoText = if (isLightCover) Color(0xFF0C0F16) else Color(0xFFFCFDFF)
+    val pillText = config.textColor.argb?.let { Color(it) } ?: autoText
+    val pillBorder = when {
+        config.themePreset == OverlayThemePreset.NATIVE_SEAMLESS_COVER ->
+            if (isLightCover) Color(0xFF64748B).copy(alpha = 0.25f) else Color(0xFF94A3B8).copy(alpha = 0.25f)
+        isLightCover -> Color(0xFF475569).copy(alpha = 0.42f)
+        else -> Color(0xFFCBD5E1).copy(alpha = 0.40f)
+    }
+
+    val composeFontFamily = when (config.fontFamily) {
+        OverlayFontFamily.SANS_CLEAN -> FontFamily.SansSerif
+        OverlayFontFamily.CONDENSED -> FontFamily.SansSerif
+        OverlayFontFamily.SERIF -> FontFamily.Serif
+        OverlayFontFamily.MONOSPACE -> FontFamily.Monospace
+        OverlayFontFamily.ROUNDED -> FontFamily.Cursive
+    }
+    val composeFontWeight = FontWeight(config.fontWeight.weightValue)
+    val fontSizeSp = (12f * config.textScale).coerceIn(10f, 16.5f).sp
+
+    val effectiveOutline = if (config.themePreset == OverlayThemePreset.MINIMAL_SUBTITLE &&
+        config.outlineStyle == TextOutlineStyle.NONE
+    ) {
+        TextOutlineStyle.CRISP
+    } else {
+        config.outlineStyle
+    }
+    val density = LocalDensity.current
+    val strokePx = with(density) { effectiveOutline.strokeDp.dp.toPx() }
+    val textLum = 0.299f * pillText.red + 0.587f * pillText.green + 0.114f * pillText.blue
+    val outlineColor = if (textLum >= 0.42f) Color(0xFF06080D) else Color(0xFFF8FAFC)
+
+    val padH = config.pillPaddingDp.coerceIn(3f, 12f).dp
+    val padV = (config.pillPaddingDp.coerceIn(3f, 12f) * 0.65f).dp
 
     Box(
         modifier = modifier
-            .height(112.dp)
+            .height(118.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(bgBrush)
             .padding(10.dp)
@@ -583,12 +647,17 @@ private fun PreviewSceneBox(
             color = if (sceneIsLight) Color(0xFF475569) else Color(0xFF94A3B8),
             modifier = Modifier.align(Alignment.TopStart)
         )
+
+        // Underlying foreign text directly behind the translated pill so users can test bleed-through!
         Text(
             text = originalSample,
-            style = MaterialTheme.typography.bodySmall,
-            color = Color(0xFF64748B),
-            modifier = Modifier.align(Alignment.BottomStart)
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold,
+            color = if (sceneIsLight) Color(0xFF0F172A) else Color(0xFFE2E8F0),
+            textAlign = TextAlign.Center,
+            modifier = Modifier.align(Alignment.Center)
         )
+
         Box(
             modifier = Modifier
                 .align(Alignment.Center)
@@ -601,17 +670,31 @@ private fun PreviewSceneBox(
                         RoundedCornerShape(config.cornerRadiusDp.dp)
                     ) else Modifier
                 )
-                .padding(horizontal = 9.dp, vertical = 5.dp)
+                .padding(horizontal = padH, vertical = padV),
+            contentAlignment = Alignment.Center
         ) {
+            if (strokePx > 0f) {
+                Text(
+                    text = translatedSample,
+                    style = TextStyle(
+                        color = outlineColor,
+                        fontSize = fontSizeSp,
+                        fontFamily = composeFontFamily,
+                        fontWeight = composeFontWeight,
+                        textAlign = TextAlign.Center,
+                        drawStyle = Stroke(width = strokePx, join = StrokeJoin.Round)
+                    )
+                )
+            }
             Text(
                 text = translatedSample,
-                color = pillText,
-                fontSize = (12f * config.textScale).coerceIn(10f, 16f).sp,
-                fontWeight = if (config.themePreset == OverlayThemePreset.GAMING_HIGH_CONTRAST) {
-                    FontWeight.Bold
-                } else {
-                    FontWeight.Medium
-                }
+                style = TextStyle(
+                    color = pillText,
+                    fontSize = fontSizeSp,
+                    fontFamily = composeFontFamily,
+                    fontWeight = composeFontWeight,
+                    textAlign = TextAlign.Center
+                )
             )
         }
     }

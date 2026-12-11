@@ -33,26 +33,32 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Multi-script screen OCR engine backed by BUNDLED 16 KB-aligned ML Kit Text Recognition v2
- * (Japanese, Chinese, Korean, Devanagari, and Latin), so sideloaded APKs work immediately
- * offline with zero Play Store dynamic module download failures.
+ * Unified 53-language offline screen OCR engine combining:
+ * 1. Bundled 16 KB-aligned ML Kit Text Recognition v2 (Japanese, Chinese, Korean, Devanagari, Latin).
+ * 2. Bundled 16 KB-aligned Tesseract 5.5.1 LSTM OCR (Persian/Farsi, Arabic, Urdu, Thai, Russian,
+ *    Ukrainian, Bulgarian, Greek, Hebrew, Bengali, Tamil, Telugu, Kannada, Gujarati, Georgian).
+ * 3. Optional Google Cloud Vision OCR override if the user supplies their own API key.
  *
- * Also supports smart Auto-Detect script fallback across installed Asian models and
- * optional Google Cloud Vision OCR for extended scripts (Thai, Arabic, Cyrillic, Bengali, etc.).
+ * Also samples exact perimeter RGB color + luminance around every text box for Seamless Cover
+ * and Adaptive Grey rendering with zero bleed-through.
  */
 class ScreenOcrEngine(private val context: Context) {
 
     data class OcrOutcome(
         val boxes: List<DetectedTextBox>,
         val rawBlockCount: Int = 0,
-        val activeScript: OcrScript = OcrScript.LATIN,
+        val activeEngineLabel: String = "ML Kit",
         val errorMessage: String? = null
     )
 
     private val recognizers = mutableMapOf<OcrScript, TextRecognizer>()
+    val tesseractEngine = TesseractOcrEngine(context)
 
     @Volatile
-    private var lastAutoMatchedScript: OcrScript? = null
+    private var lastAutoMatchedMlScript: OcrScript? = null
+
+    @Volatile
+    private var lastAutoMatchedTessLang: String? = null
 
     private fun getRecognizer(script: OcrScript): TextRecognizer {
         return synchronized(recognizers) {
@@ -62,17 +68,12 @@ class ScreenOcrEngine(private val context: Context) {
                     OcrScript.CHINESE -> TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
                     OcrScript.KOREAN -> TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
                     OcrScript.DEVANAGARI -> TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
-                    OcrScript.LATIN, OcrScript.CLOUD_EXTENDED -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                    OcrScript.LATIN, OcrScript.TESSERACT_OFFLINE -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
                 }
             }
         }
     }
 
-    /**
-     * Recognizes text inside [frame] (or cropped sub-region) and maps all bounding boxes
-     * cleanly into physical screen coordinates ([screenWidth] x [screenHeight]), sampling
-     * local pixel luminance behind each text box for adaptive contrast rendering.
-     */
     suspend fun recognizeScreen(
         frame: Bitmap,
         screenWidth: Int,
@@ -86,7 +87,6 @@ class ScreenOcrEngine(private val context: Context) {
         val frameHeight = frame.height
         if (frameWidth <= 2 || frameHeight <= 2) return@withContext OcrOutcome(emptyList())
 
-        // Optional Focus Box crop (e.g. targeting a game dialogue box)
         val cropLeft: Int
         val cropTop: Int
         val workBitmap: Bitmap
@@ -112,25 +112,68 @@ class ScreenOcrEngine(private val context: Context) {
 
         try {
             val selectedLang = LanguageCatalog.findByCode(config.sourceLanguageCode)
-            if (selectedLang != null && !selectedLang.supportsOfflineOcr && config.cloudVisionApiKey.isNotBlank()) {
-                val cloudBoxes = recognizeWithCloudVision(
-                    bitmap = workBitmap,
-                    apiKey = config.cloudVisionApiKey,
+
+            // 1. Explicit Tesseract-script language (Persian/Farsi, Arabic, Urdu, Thai, Russian, Bengali, etc.)
+            if (selectedLang != null && selectedLang.usesTesseractOcr) {
+                if (config.cloudVisionApiKey.isNotBlank()) {
+                    val cloudBoxes = recognizeWithCloudVision(
+                        bitmap = workBitmap,
+                        apiKey = config.cloudVisionApiKey,
+                        cropLeft = cropLeft,
+                        cropTop = cropTop,
+                        scaleX = scaleX,
+                        scaleY = scaleY,
+                        langHint = selectedLang.code,
+                        excludedRects = excludedRects
+                    )
+                    if (cloudBoxes.isNotEmpty()) {
+                        return@withContext OcrOutcome(
+                            boxes = cloudBoxes,
+                            rawBlockCount = cloudBoxes.size,
+                            activeEngineLabel = "Cloud Vision (${selectedLang.flagBadge})"
+                        )
+                    }
+                }
+                return@withContext runTesseractForLanguage(
+                    workBitmap = workBitmap,
+                    langCode = selectedLang.code,
+                    tessCode = selectedLang.tesseractCode!!,
+                    granularity = config.granularity,
                     cropLeft = cropLeft,
                     cropTop = cropTop,
                     scaleX = scaleX,
                     scaleY = scaleY,
-                    langHint = selectedLang.code,
                     excludedRects = excludedRects
-                )
-                return@withContext OcrOutcome(
-                    boxes = cloudBoxes,
-                    rawBlockCount = cloudBoxes.size,
-                    activeScript = OcrScript.CLOUD_EXTENDED
                 )
             }
 
-            val scriptPlan = buildScriptPlan(config, downloadedTranslateCodes)
+            // 2. If in Auto-Detect and we previously locked onto a downloaded Tesseract language (e.g. Persian!), try it first!
+            if (config.sourceLanguageCode == LanguageCatalog.AUTO_DETECT_CODE) {
+                val cachedTessCode = lastAutoMatchedTessLang
+                val cachedTessLang = LanguageCatalog.findByCode(cachedTessCode)
+                if (cachedTessLang?.tesseractCode != null &&
+                    cachedTessLang.mlKitTranslateCode in downloadedTranslateCodes
+                ) {
+                    val tessOutcome = runTesseractForLanguage(
+                        workBitmap = workBitmap,
+                        langCode = cachedTessLang.code,
+                        tessCode = cachedTessLang.tesseractCode,
+                        granularity = config.granularity,
+                        cropLeft = cropLeft,
+                        cropTop = cropTop,
+                        scaleX = scaleX,
+                        scaleY = scaleY,
+                        excludedRects = excludedRects
+                    )
+                    if (tessOutcome.boxes.any { ScriptClassifier.analyze(it.sourceText).hasNonAsciiLetters }) {
+                        return@withContext tessOutcome
+                    }
+                    lastAutoMatchedTessLang = null
+                }
+            }
+
+            // 3. Bundled ML Kit v2 multi-script OCR (Japanese, Chinese, Korean, Devanagari, Latin)
+            val scriptPlan = buildMlKitScriptPlan(config, downloadedTranslateCodes)
             val inputImage = InputImage.fromBitmap(workBitmap, 0)
             var lastError: String? = null
             var bestBoxes = emptyList<DetectedTextBox>()
@@ -141,14 +184,14 @@ class ScreenOcrEngine(private val context: Context) {
                 val result = try {
                     getRecognizer(script).process(inputImage).await()
                 } catch (e: Exception) {
-                    Log.e(TAG, "OCR failed for $script: ${e.message}", e)
+                    Log.e(TAG, "ML Kit OCR failed for $script: ${e.message}", e)
                     lastError = "${script.displayName} OCR error: ${e.message}"
                     continue
                 }
 
                 totalRawBlocks = max(totalRawBlocks, result.textBlocks.size)
                 val extracted = mutableListOf<DetectedTextBox>()
-                extractDetections(
+                extractMlKitDetections(
                     result = result,
                     script = script,
                     workBitmap = workBitmap,
@@ -167,24 +210,51 @@ class ScreenOcrEngine(private val context: Context) {
                     bestScript = script
                 }
 
-                // Stop probing extra scripts the instant we find non-English foreign script text
                 val hasNonAscii = deduped.any { ScriptClassifier.analyze(it.sourceText).hasNonAsciiLetters }
                 if (hasNonAscii) {
                     if (config.sourceLanguageCode == LanguageCatalog.AUTO_DETECT_CODE) {
-                        lastAutoMatchedScript = script
+                        lastAutoMatchedMlScript = script
                     }
                     break
                 }
-                // In explicit single-language mode, only run the requested script
                 if (config.sourceLanguageCode != LanguageCatalog.AUTO_DETECT_CODE) {
                     break
+                }
+            }
+
+            // 4. Smart Auto-Detect fallback to user's downloaded Tesseract languages (Persian, Arabic, Thai, Russian, etc.)
+            //    when ML Kit found 0 non-English foreign boxes!
+            val hasUsefulMlForeign = bestBoxes.any { box ->
+                val a = ScriptClassifier.analyze(box.sourceText)
+                a.hasNonAsciiLetters || !ScriptClassifier.isLikelyPureEnglish(box.sourceText)
+            }
+            if (config.sourceLanguageCode == LanguageCatalog.AUTO_DETECT_CODE && !hasUsefulMlForeign) {
+                val tessCandidates = LanguageCatalog.allLanguages
+                    .filter { it.usesTesseractOcr && it.mlKitTranslateCode in downloadedTranslateCodes }
+                    .take(2)
+                for (cand in tessCandidates) {
+                    val tessRes = runTesseractForLanguage(
+                        workBitmap = workBitmap,
+                        langCode = cand.code,
+                        tessCode = cand.tesseractCode!!,
+                        granularity = config.granularity,
+                        cropLeft = cropLeft,
+                        cropTop = cropTop,
+                        scaleX = scaleX,
+                        scaleY = scaleY,
+                        excludedRects = excludedRects
+                    )
+                    if (tessRes.boxes.any { ScriptClassifier.analyze(it.sourceText).hasNonAsciiLetters }) {
+                        lastAutoMatchedTessLang = cand.code
+                        return@withContext tessRes
+                    }
                 }
             }
 
             OcrOutcome(
                 boxes = bestBoxes,
                 rawBlockCount = totalRawBlocks,
-                activeScript = bestScript,
+                activeEngineLabel = bestScript.displayName,
                 errorMessage = if (bestBoxes.isEmpty()) lastError else null
             )
         } finally {
@@ -194,38 +264,74 @@ class ScreenOcrEngine(private val context: Context) {
         }
     }
 
-    /**
-     * Builds an ordered list of OCR scripts to run:
-     * - Explicit language mode -> exact matching script only (1 fast pass).
-     * - Auto-Detect mode -> primary Asian script first (or last-matched script), followed by
-     *   up to 2 other downloaded Asian scripts only if the first pass found no non-ASCII text.
-     */
-    private fun buildScriptPlan(
+    private suspend fun runTesseractForLanguage(
+        workBitmap: Bitmap,
+        langCode: String,
+        tessCode: String,
+        granularity: TextGranularity,
+        cropLeft: Int,
+        cropTop: Int,
+        scaleX: Float,
+        scaleY: Float,
+        excludedRects: List<RectF>
+    ): OcrOutcome {
+        val result = tesseractEngine.recognize(workBitmap, tessCode, granularity)
+        val rawList = result.getOrElse { err ->
+            return OcrOutcome(
+                boxes = emptyList(),
+                activeEngineLabel = "Tesseract ($tessCode)",
+                errorMessage = err.message ?: "Tesseract OCR error ($tessCode)"
+            )
+        }
+
+        val out = mutableListOf<DetectedTextBox>()
+        for (item in rawList) {
+            appendIfValid(
+                text = item.text,
+                box = item.rect,
+                langTag = langCode,
+                script = OcrScript.TESSERACT_OFFLINE,
+                workBitmap = workBitmap,
+                cropLeft = cropLeft,
+                cropTop = cropTop,
+                scaleX = scaleX,
+                scaleY = scaleY,
+                excludedRects = excludedRects,
+                out = out
+            )
+        }
+
+        return OcrOutcome(
+            boxes = deduplicateOverlappingDetections(out),
+            rawBlockCount = rawList.size,
+            activeEngineLabel = "Tesseract 5 (${langCode.uppercase()})"
+        )
+    }
+
+    private fun buildMlKitScriptPlan(
         config: OverlayConfig,
         downloadedTranslateCodes: Set<String>
     ): List<OcrScript> {
         if (config.sourceLanguageCode != LanguageCatalog.AUTO_DETECT_CODE) {
             val lang = LanguageCatalog.findByCode(config.sourceLanguageCode)
             val script = lang?.ocrScript ?: OcrScript.LATIN
-            return listOf(if (script == OcrScript.CLOUD_EXTENDED) OcrScript.LATIN else script)
+            return listOf(if (script == OcrScript.TESSERACT_OFFLINE) OcrScript.LATIN else script)
         }
 
         val plan = LinkedHashSet<OcrScript>()
-        lastAutoMatchedScript?.let { plan += it }
+        lastAutoMatchedMlScript?.let { plan += it }
         val primary = config.autoDetectPrimaryAsiaScript
-        plan += if (primary == OcrScript.CLOUD_EXTENDED) OcrScript.JAPANESE else primary
+        plan += if (primary == OcrScript.TESSERACT_OFFLINE) OcrScript.JAPANESE else primary
 
-        // Add scripts corresponding to offline models the user explicitly downloaded
         if ("ja" in downloadedTranslateCodes) plan += OcrScript.JAPANESE
         if ("zh" in downloadedTranslateCodes) plan += OcrScript.CHINESE
         if ("ko" in downloadedTranslateCodes) plan += OcrScript.KOREAN
         if ("hi" in downloadedTranslateCodes || "mr" in downloadedTranslateCodes) plan += OcrScript.DEVANAGARI
 
-        // Cap fallback probes to at most 3 scripts so Auto-Detect stays snappy & battery-friendly
         return plan.take(3)
     }
 
-    private fun extractDetections(
+    private fun extractMlKitDetections(
         result: Text,
         script: OcrScript,
         workBitmap: Bitmap,
@@ -241,9 +347,8 @@ class ScreenOcrEngine(private val context: Context) {
             when (granularity) {
                 TextGranularity.BLOCK -> {
                     val rect = block.boundingBox ?: continue
-                    val text = block.text.trim()
                     appendIfValid(
-                        text = text,
+                        text = block.text.trim(),
                         box = rect,
                         langTag = block.recognizedLanguage,
                         script = script,
@@ -260,9 +365,8 @@ class ScreenOcrEngine(private val context: Context) {
                 TextGranularity.LINE -> {
                     for (line in block.lines) {
                         val rect = line.boundingBox ?: continue
-                        val text = line.text.trim()
                         appendIfValid(
-                            text = text,
+                            text = line.text.trim(),
                             box = rect,
                             langTag = line.recognizedLanguage.ifBlank { block.recognizedLanguage },
                             script = script,
@@ -281,9 +385,8 @@ class ScreenOcrEngine(private val context: Context) {
                     for (line in block.lines) {
                         for (element in line.elements) {
                             val rect = element.boundingBox ?: continue
-                            val text = element.text.trim()
                             appendIfValid(
-                                text = text,
+                                text = element.text.trim(),
                                 box = rect,
                                 langTag = element.recognizedLanguage.ifBlank { line.recognizedLanguage },
                                 script = script,
@@ -328,22 +431,31 @@ class ScreenOcrEngine(private val context: Context) {
 
         if (excludedRects.any { overlapsSignificantly(screenRect, it) }) return
 
-        val luminance = sampleBackgroundLuminance(workBitmap, box)
+        val sampledBg = samplePerimeterBackground(workBitmap, box)
         val cleanLang = langTag?.takeIf { it.isNotBlank() && it != "und" } ?: analysis.guessedLangCode
 
         out += DetectedTextBox(
             sourceText = text,
             screenRect = screenRect,
             detectedLanguageTag = cleanLang,
-            backgroundLuminance = luminance,
+            backgroundLuminance = sampledBg.luminance,
+            backgroundColorRgb = sampledBg.rgb,
             scriptHint = analysis.dominantScript
         )
     }
 
-    private fun sampleBackgroundLuminance(bitmap: Bitmap, box: Rect): Float {
+    private data class BackgroundSample(val rgb: Int, val luminance: Float)
+
+    /**
+     * Samples perimeter pixels just outside the text bounding box to capture BOTH the true
+     * underlying surface RGB color (for Seamless Color-Match Cover) and luminance (for Adaptive Grey).
+     */
+    private fun samplePerimeterBackground(bitmap: Bitmap, box: Rect): BackgroundSample {
         val w = bitmap.width
         val h = bitmap.height
-        if (w <= 2 || h <= 2 || bitmap.isRecycled) return 0.25f
+        if (w <= 2 || h <= 2 || bitmap.isRecycled) {
+            return BackgroundSample(Color.rgb(28, 32, 40), 0.25f)
+        }
 
         val pad = 3
         val left = (box.left - pad).coerceIn(0, w - 1)
@@ -351,8 +463,9 @@ class ScreenOcrEngine(private val context: Context) {
         val top = (box.top - pad).coerceIn(0, h - 1)
         val bottom = (box.bottom + pad).coerceIn(0, h - 1)
 
-        var sumLum = 0f
-        var count = 0
+        val rs = ArrayList<Int>(20)
+        val gs = ArrayList<Int>(20)
+        val bs = ArrayList<Int>(20)
         val steps = 4
 
         for (i in 0..steps) {
@@ -360,21 +473,31 @@ class ScreenOcrEngine(private val context: Context) {
             val x = (left + (right - left) * frac).toInt().coerceIn(0, w - 1)
             val y = (top + (bottom - top) * frac).toInt().coerceIn(0, h - 1)
 
-            sumLum += pixelLuminance(bitmap.getPixel(x, top))
-            sumLum += pixelLuminance(bitmap.getPixel(x, bottom))
-            sumLum += pixelLuminance(bitmap.getPixel(left, y))
-            sumLum += pixelLuminance(bitmap.getPixel(right, y))
-            count += 4
+            val samples = intArrayOf(
+                bitmap.getPixel(x, top),
+                bitmap.getPixel(x, bottom),
+                bitmap.getPixel(left, y),
+                bitmap.getPixel(right, y)
+            )
+            for (px in samples) {
+                rs += Color.red(px)
+                gs += Color.green(px)
+                bs += Color.blue(px)
+            }
         }
 
-        return if (count > 0) (sumLum / count).coerceIn(0f, 1f) else 0.25f
-    }
+        if (rs.isEmpty()) return BackgroundSample(Color.rgb(28, 32, 40), 0.25f)
 
-    private fun pixelLuminance(pixel: Int): Float {
-        val r = Color.red(pixel) / 255f
-        val g = Color.green(pixel) / 255f
-        val b = Color.blue(pixel) / 255f
-        return 0.2126f * r + 0.7152f * g + 0.0722f * b
+        // Use median channel values to ignore stray borders or neighboring text glyphs
+        rs.sort()
+        gs.sort()
+        bs.sort()
+        val mid = rs.size / 2
+        val mr = rs[mid]
+        val mg = gs[mid]
+        val mb = bs[mid]
+        val lum = (0.2126f * mr + 0.7152f * mg + 0.0722f * mb) / 255f
+        return BackgroundSample(Color.rgb(mr, mg, mb), lum.coerceIn(0f, 1f))
     }
 
     private fun overlapsSignificantly(a: RectF, b: RectF): Boolean {
@@ -477,7 +600,7 @@ class ScreenOcrEngine(private val context: Context) {
                         text = text,
                         box = Rect(minX, minY, maxX, maxY),
                         langTag = langHint,
-                        script = OcrScript.CLOUD_EXTENDED,
+                        script = OcrScript.TESSERACT_OFFLINE,
                         workBitmap = bitmap,
                         cropLeft = cropLeft,
                         cropTop = cropTop,
@@ -500,6 +623,7 @@ class ScreenOcrEngine(private val context: Context) {
             recognizers.values.forEach { runCatching { it.close() } }
             recognizers.clear()
         }
+        tesseractEngine.close()
     }
 
     companion object {

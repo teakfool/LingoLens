@@ -1,22 +1,25 @@
 package com.lingolens.overlay.tracking
 
+import android.graphics.Color
 import com.lingolens.overlay.model.TrackedOverlay
 import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Persistent multi-object text tracker that keeps translated overlay pills glued smoothly
- * on top of moving, scrolling, or dynamically updating screen text.
+ * Persistent multi-object text tracker keeping translated overlay pills tightly glued
+ * on top of scrolling web articles and moving game text.
  *
- * Key responsibilities:
- * 1. Applies real-time optical-flow motion vectors (20–30 Hz) to all active tracks between OCR passes.
- * 2. Reconciles fresh OCR detections against active tracks via spatial IoU + center distance
- *    + normalized Levenshtein text similarity so translations never flicker or restart unnecessarily.
- * 3. Protects against self-capture feedback (rejects detections whose text matches our own
- *    already-displayed English translation at the same location).
- * 4. Gracefully fades out tracks that disappear instead of abrupt popping, and resolves vertical
- *    collisions between adjacent lines so text stays crisp and legible.
+ * v1.2.0 accuracy improvements:
+ * 1. **Async OCR Latency Compensation (`motionCompDx`, `motionCompDy`)**: Shifts incoming
+ *    OCR bounding boxes forward by the visual motion accumulated while OCR was executing,
+ *    eliminating rubber-band snap-backs during scrolling.
+ * 2. **120 Hz Velocity-Extrapolated Interpolation**: Predicts gently forward along smoothed
+ *    velocity `(velocityX, velocityY)` for up to 42 ms between 30 Hz optical-flow updates,
+ *    eliminating visible trailing lag while decaying rapidly to zero when motion stops.
+ * 3. Preserves sampled perimeter background RGB color (`backgroundColorRgb`) for Seamless Cover.
  */
 class TextTrackManager(
     private val maxStaleOcrCycles: Int = 2
@@ -26,6 +29,7 @@ class TextTrackManager(
         val sourceText: String,
         val box: BoxF,
         val backgroundLuminance: Float,
+        val backgroundColorRgb: Int = 0xFF1C2028.toInt(),
         val langHint: String? = null
     )
 
@@ -43,10 +47,12 @@ class TextTrackManager(
         var targetBox: BoxF,
         var displayBox: BoxF,
         var backgroundLuminance: Float,
+        var backgroundColorRgb: Int = 0xFF1C2028.toInt(),
         var alpha: Float = 0f,
         var targetAlpha: Float = 1f,
         var velocityX: Float = 0f,
         var velocityY: Float = 0f,
+        var predictionRemainingSec: Float = 0f,
         var staleCycles: Int = 0,
         var lastSeenMs: Long = 0L
     )
@@ -56,8 +62,8 @@ class TextTrackManager(
     private var nextTrackId = 1L
 
     /**
-     * Propagates visual motion (scroll / game camera pan / moving UI element) to all active
-     * tracks immediately so translated pills glide fluidly on top of moving text.
+     * Propagates high-precision sub-pixel optical flow immediately to all active tracks
+     * and updates their smoothed velocity vectors for 120 Hz inter-frame extrapolation.
      */
     fun applyVisualMotion(
         motion: FrameMotionEstimator.MotionResult,
@@ -66,20 +72,27 @@ class TextTrackManager(
         dtSeconds: Float
     ): Boolean = synchronized(lock) {
         if (!motion.hasReliableMotion || tracks.isEmpty()) return false
-        val safeDt = dtSeconds.coerceIn(0.008f, 0.25f)
+        val safeDt = dtSeconds.coerceIn(0.012f, 0.20f)
         var anyMoved = false
 
         val iterator = tracks.values.iterator()
         while (iterator.hasNext()) {
             val track = iterator.next()
             val (dx, dy) = motion.sampleMotionFor(track.targetBox, screenWidth, screenHeight)
-            if (abs(dx) > 0.25f || abs(dy) > 0.25f) {
+            val mag = hypot(dx, dy)
+            if (mag > 0.25f) {
                 track.targetBox = track.targetBox.offset(dx, dy)
-                track.velocityX = dx / safeDt
-                track.velocityY = dy / safeDt
+                // Also immediately shift displayBox by 55% of measured delta to slash latency
+                // while leaving 45% to critically-damped smoothing for zero sub-pixel jitter!
+                track.displayBox = track.displayBox.offset(dx * 0.55f, dy * 0.55f)
+
+                val instVx = (dx / safeDt).coerceIn(-4500f, 4500f)
+                val instVy = (dy / safeDt).coerceIn(-6500f, 6500f)
+                track.velocityX = track.velocityX * 0.35f + instVx * 0.65f
+                track.velocityY = track.velocityY * 0.35f + instVy * 0.65f
+                track.predictionRemainingSec = MAX_PREDICTION_HORIZON_SEC
                 anyMoved = true
 
-                // Fade out smoothly once scrolled off screen
                 if (track.targetBox.isOffScreen(screenWidth, screenHeight, margin = 12f)) {
                     track.targetAlpha = 0f
                     if (track.alpha <= 0.05f) {
@@ -87,42 +100,58 @@ class TextTrackManager(
                     }
                 }
             } else {
-                track.velocityX *= 0.6f
-                track.velocityY *= 0.6f
+                // Screen stopped moving -> kill residual velocity immediately so pills halt dead-on!
+                track.velocityX = 0f
+                track.velocityY = 0f
+                track.predictionRemainingSec = 0f
             }
         }
         anyMoved
     }
 
     /**
-     * Reconciles a new OCR frame's detections against active tracks.
-     * Returns only the tracks that genuinely need translation (brand-new text or edited text).
+     * Reconciles a new OCR frame's detections against active tracks, compensating for
+     * `(motionCompDx, motionCompDy)` accumulated while async OCR was executing.
      */
     fun reconcileOcrFrame(
         observations: List<OcrObservation>,
         nowMs: Long,
         screenWidth: Float,
         screenHeight: Float,
-        enableSelfFeedbackFilter: Boolean = true
+        enableSelfFeedbackFilter: Boolean = true,
+        motionCompDx: Float = 0f,
+        motionCompDy: Float = 0f
     ): List<PendingTranslationJob> = synchronized(lock) {
         val pendingJobs = mutableListOf<PendingTranslationJob>()
 
-        // 1. Filter out accidental OCR reads of our own rendered English overlay badges
-        val cleanObs = if (enableSelfFeedbackFilter && tracks.isNotEmpty()) {
-            observations.filterNot { obs -> isSelfOverlayEcho(obs) }
+        // Compensate OCR bounding boxes forward by visual motion observed during OCR flight
+        val compensatedObs = if (abs(motionCompDx) > 0.5f || abs(motionCompDy) > 0.5f) {
+            observations.mapNotNull { obs ->
+                val shifted = obs.box.offset(motionCompDx, motionCompDy)
+                if (shifted.isOffScreen(screenWidth, screenHeight, margin = 20f)) {
+                    null
+                } else {
+                    obs.copy(box = shifted)
+                }
+            }
         } else {
             observations
+        }
+
+        val cleanObs = if (enableSelfFeedbackFilter && tracks.isNotEmpty()) {
+            compensatedObs.filterNot { obs -> isSelfOverlayEcho(obs) }
+        } else {
+            compensatedObs
         }
 
         val activeList = tracks.values.filter { it.targetAlpha > 0f }.toList()
         val matchedTrackIds = HashSet<Long>()
         val matchedObsIndices = HashSet<Int>()
 
-        // 2. Score every (track, observation) pair and greedily match highest-affinity pairs
         data class MatchCandidate(val track: TrackRecord, val obsIndex: Int, val score: Float)
         val candidates = mutableListOf<MatchCandidate>()
 
-        val diagNorm = max(1f, kotlin.math.hypot(screenWidth, screenHeight) * 0.16f)
+        val diagNorm = max(1f, hypot(screenWidth, screenHeight) * 0.18f)
 
         for (track in activeList) {
             for (i in cleanObs.indices) {
@@ -132,12 +161,11 @@ class TextTrackManager(
                 val distScore = (1f - dist / diagNorm).coerceIn(0f, 1f)
                 val textSim = normalizedSimilarity(track.sourceText, obs.sourceText)
 
-                // Strong match if either spatial overlap is solid OR text moved smoothly nearby
                 val combined = (iou * 0.45f) + (distScore * 0.25f) + (textSim * 0.30f)
-                val spatiallyPlausible = iou > 0.15f || (dist < diagNorm && textSim >= 0.55f) ||
-                    (iou > 0.35f && abs(track.targetBox.height - obs.box.height) < max(track.targetBox.height, obs.box.height) * 0.6f)
+                val spatiallyPlausible = iou > 0.14f || (dist < diagNorm && textSim >= 0.55f) ||
+                    (iou > 0.32f && abs(track.targetBox.height - obs.box.height) < max(track.targetBox.height, obs.box.height) * 0.6f)
 
-                if (spatiallyPlausible && combined >= 0.34f) {
+                if (spatiallyPlausible && combined >= 0.33f) {
                     candidates += MatchCandidate(track, i, combined)
                 }
             }
@@ -155,7 +183,8 @@ class TextTrackManager(
             val textChanged = normalizedSimilarity(track.sourceText, obs.sourceText) < 0.88f
 
             track.targetBox = obs.box
-            track.backgroundLuminance = track.backgroundLuminance * 0.4f + obs.backgroundLuminance * 0.6f
+            track.backgroundLuminance = track.backgroundLuminance * 0.35f + obs.backgroundLuminance * 0.65f
+            track.backgroundColorRgb = obs.backgroundColorRgb
             track.staleCycles = 0
             track.targetAlpha = 1f
             track.lastSeenMs = nowMs
@@ -176,7 +205,6 @@ class TextTrackManager(
             }
         }
 
-        // 3. Age unmatched tracks; allow brief grace period before smooth fade-out
         val removeIds = mutableListOf<Long>()
         for (track in tracks.values) {
             if (track.trackId !in matchedTrackIds) {
@@ -191,7 +219,6 @@ class TextTrackManager(
         }
         removeIds.forEach { tracks.remove(it) }
 
-        // 4. Create brand-new tracks for unmatched observations
         for (i in cleanObs.indices) {
             if (i in matchedObsIndices) continue
             val obs = cleanObs[i]
@@ -204,6 +231,7 @@ class TextTrackManager(
                 targetBox = obs.box,
                 displayBox = obs.box,
                 backgroundLuminance = obs.backgroundLuminance,
+                backgroundColorRgb = obs.backgroundColorRgb,
                 alpha = 0f,
                 targetAlpha = 1f,
                 staleCycles = 0,
@@ -221,10 +249,6 @@ class TextTrackManager(
         pendingJobs
     }
 
-    /**
-     * Updates the translated text for [trackId] once on-device translation completes.
-     * If [translatedText] is null (e.g. skipped because text is already English), removes the track.
-     */
     fun applyTranslationResult(
         trackId: Long,
         expectedSourceText: String,
@@ -233,7 +257,7 @@ class TextTrackManager(
     ) {
         synchronized(lock) {
             val track = tracks[trackId] ?: return
-            if (track.sourceText != expectedSourceText) return // Superseded by newer text
+            if (track.sourceText != expectedSourceText) return
             if (translatedText.isNullOrBlank()) {
                 tracks.remove(trackId)
             } else {
@@ -246,31 +270,45 @@ class TextTrackManager(
     }
 
     /**
-     * Advances spring-damped display interpolation and fade animations by [dtSeconds].
-     * Returns true if any track is still animating (so the Choreographer knows whether to keep ticking).
+     * Advances velocity-extrapolated prediction + critically-damped interpolation + fade curves
+     * at native display refresh rate (60Hz / 120Hz).
      */
     fun stepAnimation(dtSeconds: Float, stiffness: Float): Boolean = synchronized(lock) {
         if (tracks.isEmpty()) return false
-        val safeDt = dtSeconds.coerceIn(0.001f, 0.06f)
-        // Frame-rate-independent exponential smoothing (works identically on 60Hz and 120Hz Galaxy screens)
-        val posAlpha = 1f - kotlin.math.exp(-stiffness * safeDt)
-        val fadeSpeed = 7.5f // ~135ms smooth fade-in / fade-out
+        val safeDt = dtSeconds.coerceIn(0.001f, 0.05f)
+        val posAlpha = 1f - exp(-stiffness * safeDt)
+        val fadeSpeed = 8.5f
         var stillAnimating = false
 
         val iter = tracks.values.iterator()
         while (iter.hasNext()) {
             val track = iter.next()
 
-            // Interpolate display rect smoothly toward target rect
+            // Short-horizon velocity prediction (<= 42 ms) keeps pills glued to 120 Hz scrolls
+            // between 30 Hz optical-flow updates, then damps smoothly to zero on stop.
+            if (track.predictionRemainingSec > 0f &&
+                (abs(track.velocityX) > 25f || abs(track.velocityY) > 25f)
+            ) {
+                val predDt = min(safeDt, track.predictionRemainingSec)
+                val decay = exp(-14f * predDt)
+                track.targetBox = track.targetBox.offset(
+                    track.velocityX * predDt * 0.45f,
+                    track.velocityY * predDt * 0.45f
+                )
+                track.velocityX *= decay
+                track.velocityY *= decay
+                track.predictionRemainingSec = max(0f, track.predictionRemainingSec - predDt)
+                stillAnimating = true
+            }
+
             val delta = track.displayBox.maxCornerDelta(track.targetBox)
-            if (delta > 0.35f) {
+            if (delta > 0.30f) {
                 track.displayBox = track.displayBox.lerpTo(track.targetBox, posAlpha)
                 stillAnimating = true
             } else if (delta > 0f) {
                 track.displayBox = track.targetBox
             }
 
-            // Only fade in once translated text is ready (never draw empty grey boxes!)
             val effectiveTargetAlpha = if (track.translatedText.isNotEmpty()) track.targetAlpha else 0f
             val alphaDiff = effectiveTargetAlpha - track.alpha
             if (abs(alphaDiff) > 0.015f) {
@@ -287,9 +325,6 @@ class TextTrackManager(
         stillAnimating
     }
 
-    /**
-     * Returns a snapshot of renderable overlays for [com.lingolens.overlay.overlay.TranslationOverlayView].
-     */
     fun snapshotRenderables(): List<TrackedOverlay> = synchronized(lock) {
         tracks.values.mapNotNull { t ->
             if (t.translatedText.isBlank() || t.alpha <= 0.01f) return@mapNotNull null
@@ -301,6 +336,7 @@ class TextTrackManager(
                 targetRect = t.targetBox.toRectF(),
                 displayRect = t.displayBox.toRectF(),
                 backgroundLuminance = t.backgroundLuminance,
+                backgroundColorRgb = t.backgroundColorRgb,
                 alpha = t.alpha,
                 targetAlpha = t.targetAlpha,
                 velocityX = t.velocityX,
@@ -311,9 +347,6 @@ class TextTrackManager(
         }
     }
 
-    /**
-     * Returns current active bounding boxes (for optical-flow masking in Full-Screen capture mode).
-     */
     fun activeMaskBoxes(): List<BoxF> = synchronized(lock) {
         tracks.values
             .filter { it.translatedText.isNotEmpty() && it.alpha > 0.05f }
@@ -322,6 +355,10 @@ class TextTrackManager(
 
     fun activeCount(): Int = synchronized(lock) {
         tracks.values.count { it.translatedText.isNotEmpty() && it.targetAlpha > 0f }
+    }
+
+    fun snapshotTargetBoxes(): List<BoxF> = synchronized(lock) {
+        tracks.values.filter { it.targetAlpha > 0f }.map { it.targetBox }
     }
 
     fun clear() = synchronized(lock) {
@@ -343,10 +380,6 @@ class TextTrackManager(
         return false
     }
 
-    /**
-     * Prevents vertically adjacent translated lines from slightly overlapping each other
-     * when line-spacing is tight in browser articles or RPG menus.
-     */
     private fun resolveVerticalOverlaps(screenHeight: Float) {
         val sorted = tracks.values
             .filter { it.targetAlpha > 0f }
@@ -370,6 +403,8 @@ class TextTrackManager(
     }
 
     companion object {
+        private const val MAX_PREDICTION_HORIZON_SEC = 0.042f
+
         fun normalizedSimilarity(a: String, b: String): Float {
             val s1 = a.trim().lowercase()
             val s2 = b.trim().lowercase()
@@ -377,7 +412,6 @@ class TextTrackManager(
             if (s1.isEmpty() || s2.isEmpty()) return 0f
             val maxLen = max(s1.length, s2.length)
             if (maxLen > 96) {
-                // Fast prefix/token overlap for long paragraphs
                 val prefixLen = min(s1.length, s2.length)
                 var same = 0
                 for (i in 0 until prefixLen) if (s1[i] == s2[i]) same++
