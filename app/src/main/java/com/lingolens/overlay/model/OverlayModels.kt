@@ -49,39 +49,45 @@ enum class TextGranularity(val displayName: String, val shortName: String) {
 }
 
 /**
- * Balances tracking smoothness and OCR cadence against battery usage.
+ * Balances fluid tracking responsiveness against battery life on 120 Hz displays (e.g. S25 Ultra).
+ * All profiles automatically drop to [idlePollIntervalMs] with zero optical-flow/OCR work
+ * whenever the screen pixels are static.
  */
 enum class TrackingProfile(
     val displayName: String,
     val shortName: String,
     val ocrIntervalMs: Long,
     val motionSampleIntervalMs: Long,
+    val idlePollIntervalMs: Long,
     val springStiffness: Float,
     val sceneChangeThreshold: Float
 ) {
+    BALANCED(
+        displayName = "Balanced (Recommended)",
+        shortName = "Balanced",
+        ocrIntervalMs = 750L,
+        motionSampleIntervalMs = 100L,
+        idlePollIntervalMs = 300L,
+        springStiffness = 24f,
+        sceneChangeThreshold = 0.055f
+    ),
     GAMING_FLUID(
-        displayName = "Fluid Gaming (Ultra-Responsive)",
+        displayName = "Fluid Gaming (Fast Motion)",
         shortName = "Fluid",
-        ocrIntervalMs = 320L,
-        motionSampleIntervalMs = 33L,
+        ocrIntervalMs = 480L,
+        motionSampleIntervalMs = 60L,
+        idlePollIntervalMs = 220L,
         springStiffness = 30f,
         sceneChangeThreshold = 0.045f
     ),
-    BALANCED(
-        displayName = "Balanced (Browser & RPGs)",
-        shortName = "Balanced",
-        ocrIntervalMs = 520L,
-        motionSampleIntervalMs = 45L,
-        springStiffness = 22f,
-        sceneChangeThreshold = 0.06f
-    ),
     BATTERY_SAVER(
-        displayName = "Battery Saver (Reading)",
+        displayName = "Ultra Low Battery (Reading)",
         shortName = "Eco",
-        ocrIntervalMs = 900L,
-        motionSampleIntervalMs = 75L,
-        springStiffness = 16f,
-        sceneChangeThreshold = 0.085f
+        ocrIntervalMs = 1300L,
+        motionSampleIntervalMs = 180L,
+        idlePollIntervalMs = 450L,
+        springStiffness = 18f,
+        sceneChangeThreshold = 0.08f
     )
 }
 
@@ -128,7 +134,7 @@ data class OverlayConfig(
     val textScale: Float = 1.0f,          // 0.75f .. 1.40f
     val cornerRadiusDp: Float = 7f,       // 2f .. 16f
     val granularity: TextGranularity = TextGranularity.LINE,
-    val trackingProfile: TrackingProfile = TrackingProfile.GAMING_FLUID,
+    val trackingProfile: TrackingProfile = TrackingProfile.BALANCED,
     val captureStrategy: CaptureStrategy = CaptureStrategy.AUTO_SMART,
     val fluidMotionTrackingEnabled: Boolean = true,
     val showBorderGlow: Boolean = true,
@@ -182,5 +188,5 @@ data class ServiceRuntimeState(
     val lastMotionDx: Float = 0f,
     val lastMotionDy: Float = 0f,
     val statusMessage: String = "Ready to start",
-    val modelDownloadingLanguage: String? = null
+    val lastError: String? = null
 )

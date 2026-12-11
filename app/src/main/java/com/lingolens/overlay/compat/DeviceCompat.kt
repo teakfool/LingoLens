@@ -3,11 +3,15 @@ package com.lingolens.overlay.compat
 import android.content.Context
 import android.content.Intent
 import android.graphics.Rect
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.ContextThemeWrapper
+import android.view.Display
 import android.view.WindowManager
+import com.lingolens.overlay.R
 
 /**
  * Compatibility & runtime detection helper covering:
@@ -89,12 +93,38 @@ object DeviceCompat {
     }
 
     /**
-     * Returns true physical display bounds accounting for Samsung foldables, multi-window,
-     * landscape gaming, and display cutouts on API 33–37.
+     * Creates a proper API 33–37 [WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY] WindowContext
+     * bound to the default display and wrapped with our Material 3 theme so Views (SeekBar, TextView,
+     * Canvas overlay) and `WindowManager.maximumWindowMetrics` work strictly per Android 15–17 / One UI 9 rules.
+     */
+    fun createOverlayWindowContext(baseContext: Context): Context {
+        return runCatching {
+            val dm = baseContext.getSystemService(DisplayManager::class.java)
+            val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+            val winCtx = if (display != null) {
+                baseContext.createDisplayContext(display)
+                    .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+            } else {
+                baseContext.createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+            }
+            ContextThemeWrapper(winCtx, R.style.Theme_LingoLens)
+        }.getOrElse {
+            ContextThemeWrapper(baseContext, R.style.Theme_LingoLens)
+        }
+    }
+
+    /**
+     * Returns true physical display bounds accounting for Samsung S25 Ultra QHD+ resolution,
+     * foldables, multi-window, landscape gaming, and display cutouts on API 33–37.
      */
     fun getDisplayBounds(context: Context): Rect {
-        val wm = context.getSystemService(WindowManager::class.java)
-        return wm.maximumWindowMetrics.bounds
+        return runCatching {
+            val wm = context.getSystemService(WindowManager::class.java)
+            wm.maximumWindowMetrics.bounds
+        }.getOrElse {
+            val metrics = context.resources.displayMetrics
+            Rect(0, 0, metrics.widthPixels.coerceAtLeast(1), metrics.heightPixels.coerceAtLeast(1))
+        }
     }
 
     /**

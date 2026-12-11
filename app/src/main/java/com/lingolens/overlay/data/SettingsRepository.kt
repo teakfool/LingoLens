@@ -66,7 +66,7 @@ class SettingsRepository(private val context: Context) {
                 textScale = (prefs[Keys.TEXT_SCALE] ?: 1.0f).coerceIn(0.75f, 1.40f),
                 cornerRadiusDp = (prefs[Keys.CORNER_RADIUS] ?: 7f).coerceIn(2f, 16f),
                 granularity = parseEnum(prefs[Keys.GRANULARITY], TextGranularity.LINE),
-                trackingProfile = parseEnum(prefs[Keys.TRACKING_PROFILE], TrackingProfile.GAMING_FLUID),
+                trackingProfile = parseEnum(prefs[Keys.TRACKING_PROFILE], TrackingProfile.BALANCED),
                 captureStrategy = parseEnum(prefs[Keys.CAPTURE_STRATEGY], CaptureStrategy.AUTO_SMART),
                 fluidMotionTrackingEnabled = prefs[Keys.FLUID_MOTION] ?: true,
                 showBorderGlow = prefs[Keys.SHOW_BORDER] ?: true,

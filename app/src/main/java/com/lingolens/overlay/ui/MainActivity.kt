@@ -22,8 +22,10 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -34,10 +36,12 @@ import com.lingolens.overlay.ui.screens.CustomizeScreen
 import com.lingolens.overlay.ui.screens.DashboardScreen
 import com.lingolens.overlay.ui.screens.LanguagesScreen
 import com.lingolens.overlay.ui.theme.LingoLensTheme
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
+    private val pendingMinimizeAfterStart = mutableStateOf(false)
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -49,13 +53,14 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            // Wait for LiveOverlayService to confirm startForeground() succeeded before minimizing
+            // (prevents Android 15–17 / One UI 9 ForegroundServiceStartNotAllowedException races!)
+            pendingMinimizeAfterStart.value = true
             LiveOverlayService.startWithProjection(
                 context = this,
                 resultCode = result.resultCode,
                 projectionData = result.data!!
             )
-            // Minimize app so user lands cleanly on their browser or game with floating widget ready!
-            moveTaskToBack(true)
         }
     }
 
@@ -74,8 +79,24 @@ class MainActivity : ComponentActivity() {
                 val downloadedModels by viewModel.downloadedModels.collectAsStateWithLifecycle()
                 val downloadingModels by viewModel.downloadingModels.collectAsStateWithLifecycle()
                 val packMessage by viewModel.packMessage.collectAsStateWithLifecycle()
+                val selfTestResult by viewModel.selfTestResult.collectAsStateWithLifecycle()
+                val lastCrashLog by viewModel.lastCrashLog.collectAsStateWithLifecycle()
 
                 var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+                val shouldMinimize by pendingMinimizeAfterStart
+
+                // Safely minimize ONLY after the foreground service is confirmed live
+                LaunchedEffect(shouldMinimize, serviceState.isRunning) {
+                    if (shouldMinimize && serviceState.isRunning) {
+                        delay(300L)
+                        pendingMinimizeAfterStart.value = false
+                        // In Single-App mode, Android already switched focus to the chosen app;
+                        // in Full-Screen mode, move LingoLens to background cleanly.
+                        if (!serviceState.isSingleAppProjection) {
+                            moveTaskToBack(true)
+                        }
+                    }
+                }
 
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),
@@ -114,6 +135,8 @@ class MainActivity : ComponentActivity() {
                                 permissions = permissions,
                                 deviceProfile = viewModel.deviceProfile,
                                 downloadedCount = downloadedModels.size,
+                                selfTestResult = selfTestResult,
+                                lastCrashLog = lastCrashLog,
                                 onRequestOverlayPermission = {
                                     startActivity(DeviceCompat.buildOverlayPermissionIntent(this@MainActivity))
                                 },
@@ -125,7 +148,9 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onLaunchOverlay = { launchScreenCaptureConsent() },
                                 onTogglePause = { viewModel.togglePauseOverlay() },
-                                onStopOverlay = { viewModel.stopOverlayService() }
+                                onStopOverlay = { viewModel.stopOverlayService() },
+                                onRunSelfTest = { viewModel.runEngineSelfTest() },
+                                onClearCrashLog = { viewModel.clearDiagnostics() }
                             )
 
                             1 -> LanguagesScreen(
@@ -158,6 +183,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshPermissions()
+        viewModel.refreshDiagnostics()
     }
 
     private fun launchScreenCaptureConsent() {

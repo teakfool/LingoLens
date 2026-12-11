@@ -12,4 +12,4 @@
 *.keystore
 signing/
 releases/*
-!releases/LingoLens-v1.0.0.apk
+!releases/LingoLens-v*.apk

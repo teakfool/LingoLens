@@ -14,8 +14,8 @@ android {
         // and the 3 newest Android versions: Android 15 (35), Android 16 (36), Android 17 (37).
         minSdk = 33
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -46,8 +46,9 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             ndk {
-                // Physical Android 13–17 & Samsung Galaxy phones (keeps debug universal for x86_64 emulators)
-                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+                // 64-bit ARM (all modern Samsung Galaxy S25 Ultra / One UI 5–9 & Android 13–17 phones).
+                // Keeps bundled 5-script offline OCR + Language ID + Neural Translate APK compact (~48 MB).
+                abiFilters += listOf("arm64-v8a")
             }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -103,7 +104,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.play.services)
 
-    // Play Services ML Kit Text Recognition v2 (16 KB aligned, thin APK, multi-script Asian + Global)
+    // Bundled 16 KB-aligned ML Kit Text Recognition v2 (Latin, Chinese, Japanese, Korean, Devanagari)
     implementation(libs.mlkit.text.recognition)
     implementation(libs.mlkit.text.recognition.chinese)
     implementation(libs.mlkit.text.recognition.japanese)
@@ -113,7 +114,6 @@ dependencies {
 
     // On-device offline neural translation (59 languages including major Asian & global languages)
     implementation(libs.mlkit.translate)
-    implementation(libs.play.services.base)
 
     testImplementation(libs.junit)
 }

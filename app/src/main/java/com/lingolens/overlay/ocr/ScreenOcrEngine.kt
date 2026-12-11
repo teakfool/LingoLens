@@ -7,8 +7,6 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.util.Base64
 import android.util.Log
-import com.google.android.gms.common.moduleinstall.ModuleInstall
-import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
@@ -35,14 +33,26 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Multi-script screen OCR engine backed by Play Services ML Kit Text Recognition v2
- * (16 KB page-size compliant, dynamic thin modules for Japanese, Chinese, Korean,
- * Devanagari, and Latin), plus optional Cloud Vision OCR fallback for extended scripts
- * (Thai, Arabic, Cyrillic, Bengali, Tamil, Greek, Hebrew).
+ * Multi-script screen OCR engine backed by BUNDLED 16 KB-aligned ML Kit Text Recognition v2
+ * (Japanese, Chinese, Korean, Devanagari, and Latin), so sideloaded APKs work immediately
+ * offline with zero Play Store dynamic module download failures.
+ *
+ * Also supports smart Auto-Detect script fallback across installed Asian models and
+ * optional Google Cloud Vision OCR for extended scripts (Thai, Arabic, Cyrillic, Bengali, etc.).
  */
 class ScreenOcrEngine(private val context: Context) {
 
+    data class OcrOutcome(
+        val boxes: List<DetectedTextBox>,
+        val rawBlockCount: Int = 0,
+        val activeScript: OcrScript = OcrScript.LATIN,
+        val errorMessage: String? = null
+    )
+
     private val recognizers = mutableMapOf<OcrScript, TextRecognizer>()
+
+    @Volatile
+    private var lastAutoMatchedScript: OcrScript? = null
 
     private fun getRecognizer(script: OcrScript): TextRecognizer {
         return synchronized(recognizers) {
@@ -59,27 +69,6 @@ class ScreenOcrEngine(private val context: Context) {
     }
 
     /**
-     * Proactively triggers Google Play Services to fetch the 5 ML Kit OCR modules
-     * (Latin, Japanese, Chinese, Korean, Devanagari) so offline OCR works immediately.
-     */
-    fun prefetchOcrModules() {
-        runCatching {
-            val client = ModuleInstall.getClient(context)
-            val request = ModuleInstallRequest.newBuilder()
-                .addApi(getRecognizer(OcrScript.LATIN))
-                .addApi(getRecognizer(OcrScript.JAPANESE))
-                .addApi(getRecognizer(OcrScript.CHINESE))
-                .addApi(getRecognizer(OcrScript.KOREAN))
-                .addApi(getRecognizer(OcrScript.DEVANAGARI))
-                .build()
-            client.installModules(request)
-                .addOnFailureListener { e ->
-                    Log.w(TAG, "Optional ML Kit module prefetch notice: ${e.message}")
-                }
-        }
-    }
-
-    /**
      * Recognizes text inside [frame] (or cropped sub-region) and maps all bounding boxes
      * cleanly into physical screen coordinates ([screenWidth] x [screenHeight]), sampling
      * local pixel luminance behind each text box for adaptive contrast rendering.
@@ -89,11 +78,13 @@ class ScreenOcrEngine(private val context: Context) {
         screenWidth: Int,
         screenHeight: Int,
         config: OverlayConfig,
+        downloadedTranslateCodes: Set<String> = emptySet(),
         excludedRects: List<RectF> = emptyList()
-    ): List<DetectedTextBox> = withContext(Dispatchers.Default) {
+    ): OcrOutcome = withContext(Dispatchers.Default) {
+        if (frame.isRecycled) return@withContext OcrOutcome(emptyList(), errorMessage = "Frame recycled")
         val frameWidth = frame.width
         val frameHeight = frame.height
-        if (frameWidth <= 0 || frameHeight <= 0) return@withContext emptyList()
+        if (frameWidth <= 2 || frameHeight <= 2) return@withContext OcrOutcome(emptyList())
 
         // Optional Focus Box crop (e.g. targeting a game dialogue box)
         val cropLeft: Int
@@ -121,9 +112,8 @@ class ScreenOcrEngine(private val context: Context) {
 
         try {
             val selectedLang = LanguageCatalog.findByCode(config.sourceLanguageCode)
-            // If user picked an extended script (Thai/Arabic/Russian/Bengali/etc.) AND provided a Cloud Vision key, use it
             if (selectedLang != null && !selectedLang.supportsOfflineOcr && config.cloudVisionApiKey.isNotBlank()) {
-                return@withContext recognizeWithCloudVision(
+                val cloudBoxes = recognizeWithCloudVision(
                     bitmap = workBitmap,
                     apiKey = config.cloudVisionApiKey,
                     cropLeft = cropLeft,
@@ -133,17 +123,31 @@ class ScreenOcrEngine(private val context: Context) {
                     langHint = selectedLang.code,
                     excludedRects = excludedRects
                 )
+                return@withContext OcrOutcome(
+                    boxes = cloudBoxes,
+                    rawBlockCount = cloudBoxes.size,
+                    activeScript = OcrScript.CLOUD_EXTENDED
+                )
             }
 
-            val scriptsToRun = resolveScriptsForConfig(config)
+            val scriptPlan = buildScriptPlan(config, downloadedTranslateCodes)
             val inputImage = InputImage.fromBitmap(workBitmap, 0)
-            val rawBoxes = mutableListOf<DetectedTextBox>()
+            var lastError: String? = null
+            var bestBoxes = emptyList<DetectedTextBox>()
+            var bestScript = scriptPlan.first()
+            var totalRawBlocks = 0
 
-            for (script in scriptsToRun) {
-                val result = runCatching {
+            for (script in scriptPlan) {
+                val result = try {
                     getRecognizer(script).process(inputImage).await()
-                }.getOrNull() ?: continue
+                } catch (e: Exception) {
+                    Log.e(TAG, "OCR failed for $script: ${e.message}", e)
+                    lastError = "${script.displayName} OCR error: ${e.message}"
+                    continue
+                }
 
+                totalRawBlocks = max(totalRawBlocks, result.textBlocks.size)
+                val extracted = mutableListOf<DetectedTextBox>()
                 extractDetections(
                     result = result,
                     script = script,
@@ -154,11 +158,35 @@ class ScreenOcrEngine(private val context: Context) {
                     scaleY = scaleY,
                     granularity = config.granularity,
                     excludedRects = excludedRects,
-                    out = rawBoxes
+                    out = extracted
                 )
+
+                val deduped = deduplicateOverlappingDetections(extracted)
+                if (deduped.size > bestBoxes.size) {
+                    bestBoxes = deduped
+                    bestScript = script
+                }
+
+                // Stop probing extra scripts the instant we find non-English foreign script text
+                val hasNonAscii = deduped.any { ScriptClassifier.analyze(it.sourceText).hasNonAsciiLetters }
+                if (hasNonAscii) {
+                    if (config.sourceLanguageCode == LanguageCatalog.AUTO_DETECT_CODE) {
+                        lastAutoMatchedScript = script
+                    }
+                    break
+                }
+                // In explicit single-language mode, only run the requested script
+                if (config.sourceLanguageCode != LanguageCatalog.AUTO_DETECT_CODE) {
+                    break
+                }
             }
 
-            deduplicateOverlappingDetections(rawBoxes)
+            OcrOutcome(
+                boxes = bestBoxes,
+                rawBlockCount = totalRawBlocks,
+                activeScript = bestScript,
+                errorMessage = if (bestBoxes.isEmpty()) lastError else null
+            )
         } finally {
             if (ownsWorkBitmap && !workBitmap.isRecycled) {
                 workBitmap.recycle()
@@ -166,21 +194,35 @@ class ScreenOcrEngine(private val context: Context) {
         }
     }
 
-    private fun resolveScriptsForConfig(config: OverlayConfig): List<OcrScript> {
-        if (config.sourceLanguageCode == LanguageCatalog.AUTO_DETECT_CODE) {
-            // Prioritized primary Asian script recognizer (which also recognizes embedded Latin!)
-            // plus secondary CJK/Korean/Devanagari fallback only if needed.
-            val primary = config.autoDetectPrimaryAsiaScript
-            return when (primary) {
-                OcrScript.LATIN -> listOf(OcrScript.LATIN)
-                OcrScript.CLOUD_EXTENDED -> listOf(OcrScript.JAPANESE)
-                // Note: ML Kit Japanese, Chinese, Korean, and Devanagari recognizers ALSO recognize Latin text!
-                else -> listOf(primary)
-            }
+    /**
+     * Builds an ordered list of OCR scripts to run:
+     * - Explicit language mode -> exact matching script only (1 fast pass).
+     * - Auto-Detect mode -> primary Asian script first (or last-matched script), followed by
+     *   up to 2 other downloaded Asian scripts only if the first pass found no non-ASCII text.
+     */
+    private fun buildScriptPlan(
+        config: OverlayConfig,
+        downloadedTranslateCodes: Set<String>
+    ): List<OcrScript> {
+        if (config.sourceLanguageCode != LanguageCatalog.AUTO_DETECT_CODE) {
+            val lang = LanguageCatalog.findByCode(config.sourceLanguageCode)
+            val script = lang?.ocrScript ?: OcrScript.LATIN
+            return listOf(if (script == OcrScript.CLOUD_EXTENDED) OcrScript.LATIN else script)
         }
-        val lang = LanguageCatalog.findByCode(config.sourceLanguageCode)
-        val script = lang?.ocrScript ?: OcrScript.LATIN
-        return listOf(if (script == OcrScript.CLOUD_EXTENDED) OcrScript.LATIN else script)
+
+        val plan = LinkedHashSet<OcrScript>()
+        lastAutoMatchedScript?.let { plan += it }
+        val primary = config.autoDetectPrimaryAsiaScript
+        plan += if (primary == OcrScript.CLOUD_EXTENDED) OcrScript.JAPANESE else primary
+
+        // Add scripts corresponding to offline models the user explicitly downloaded
+        if ("ja" in downloadedTranslateCodes) plan += OcrScript.JAPANESE
+        if ("zh" in downloadedTranslateCodes) plan += OcrScript.CHINESE
+        if ("ko" in downloadedTranslateCodes) plan += OcrScript.KOREAN
+        if ("hi" in downloadedTranslateCodes || "mr" in downloadedTranslateCodes) plan += OcrScript.DEVANAGARI
+
+        // Cap fallback probes to at most 3 scripts so Auto-Detect stays snappy & battery-friendly
+        return plan.take(3)
     }
 
     private fun extractDetections(
@@ -273,7 +315,7 @@ class ScreenOcrEngine(private val context: Context) {
         excludedRects: List<RectF>,
         out: MutableList<DetectedTextBox>
     ) {
-        if (text.isEmpty() || box.width() < 6 || box.height() < 6) return
+        if (text.isEmpty() || box.width() < 5 || box.height() < 5) return
         val analysis = ScriptClassifier.analyze(text)
         if (!analysis.isLikelyTranslatable) return
 
@@ -284,7 +326,6 @@ class ScreenOcrEngine(private val context: Context) {
             (box.bottom + cropTop) * scaleY
         )
 
-        // Exclude floating widget bubble / control panel area so we never OCR our own UI
         if (excludedRects.any { overlapsSignificantly(screenRect, it) }) return
 
         val luminance = sampleBackgroundLuminance(workBitmap, box)
@@ -299,15 +340,10 @@ class ScreenOcrEngine(private val context: Context) {
         )
     }
 
-    /**
-     * Samples the border perimeter pixels around a detected text box to estimate the true
-     * underlying screen background luminance [0f = dark .. 1f = bright] without being biased
-     * by the text glyph strokes themselves.
-     */
     private fun sampleBackgroundLuminance(bitmap: Bitmap, box: Rect): Float {
         val w = bitmap.width
         val h = bitmap.height
-        if (w <= 2 || h <= 2) return 0.25f
+        if (w <= 2 || h <= 2 || bitmap.isRecycled) return 0.25f
 
         val pad = 3
         val left = (box.left - pad).coerceIn(0, w - 1)
@@ -317,14 +353,13 @@ class ScreenOcrEngine(private val context: Context) {
 
         var sumLum = 0f
         var count = 0
-        val steps = 6
+        val steps = 4
 
         for (i in 0..steps) {
             val frac = i.toFloat() / steps
             val x = (left + (right - left) * frac).toInt().coerceIn(0, w - 1)
             val y = (top + (bottom - top) * frac).toInt().coerceIn(0, h - 1)
 
-            // Top edge, bottom edge, left edge, right edge
             sumLum += pixelLuminance(bitmap.getPixel(x, top))
             sumLum += pixelLuminance(bitmap.getPixel(x, bottom))
             sumLum += pixelLuminance(bitmap.getPixel(left, y))
@@ -357,10 +392,7 @@ class ScreenOcrEngine(private val context: Context) {
         if (boxes.size <= 1) return boxes
         val kept = mutableListOf<DetectedTextBox>()
         for (candidate in boxes) {
-            val duplicate = kept.any { existing ->
-                val iou = computeIoU(existing.screenRect, candidate.screenRect)
-                iou > 0.55f
-            }
+            val duplicate = kept.any { existing -> computeIoU(existing.screenRect, candidate.screenRect) > 0.55f }
             if (!duplicate) kept += candidate
         }
         return kept
@@ -377,11 +409,6 @@ class ScreenOcrEngine(private val context: Context) {
         return if (union > 0f) inter / union else 0f
     }
 
-    /**
-     * Optional Cloud Vision OCR fallback for scripts outside ML Kit's 5 offline scripts
-     * (e.g., Thai, Arabic, Russian/Cyrillic, Bengali, Tamil, Greek, Hebrew).
-     * Only invoked if the user explicitly configures their own Google Cloud Vision API key.
-     */
     private suspend fun recognizeWithCloudVision(
         bitmap: Bitmap,
         apiKey: String,
@@ -402,14 +429,8 @@ class ScreenOcrEngine(private val context: Context) {
                 JSONArray().put(
                     JSONObject()
                         .put("image", JSONObject().put("content", base64Img))
-                        .put(
-                            "features",
-                            JSONArray().put(JSONObject().put("type", "TEXT_DETECTION"))
-                        )
-                        .put(
-                            "imageContext",
-                            JSONObject().put("languageHints", JSONArray().put(langHint))
-                        )
+                        .put("features", JSONArray().put(JSONObject().put("type", "TEXT_DETECTION")))
+                        .put("imageContext", JSONObject().put("languageHints", JSONArray().put(langHint)))
                 )
             )
 
@@ -434,7 +455,6 @@ class ScreenOcrEngine(private val context: Context) {
             val first = responses.optJSONObject(0) ?: return@runCatching out
             val annotations = first.optJSONArray("textAnnotations") ?: return@runCatching out
 
-            // Index 0 is the full-page summary; index 1..N are individual word/segment boxes
             for (i in 1 until annotations.length()) {
                 val item = annotations.optJSONObject(i) ?: continue
                 val text = item.optString("description").trim()

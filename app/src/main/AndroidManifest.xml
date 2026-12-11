@@ -11,7 +11,7 @@
     <!-- Persistent active-overlay notification on Android 13+ / One UI 5+ -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- One-time offline language model downloads & optional Cloud OCR fallback -->
+    <!-- One-time offline translation model downloads & optional Cloud OCR fallback -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
@@ -29,11 +29,6 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.LingoLens">
-
-        <!-- Request Play Services ML Kit OCR modules (Latin + Asian CJK/Devanagari) on install -->
-        <meta-data
-            android:name="com.google.mlkit.vision.DEPENDENCIES"
-            android:value="ocr,ocr_chinese,ocr_japanese,ocr_korean,ocr_devanagari,langid" />
 
         <activity
             android:name=".ui.MainActivity"

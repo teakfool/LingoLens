@@ -24,7 +24,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * On-device offline neural translation engine powered by Google ML Kit Translate
- * and Play Services Language Identification, with an in-memory LRU cache so recurring
+ * and bundled ML Kit Language Identification, with an in-memory LRU cache so recurring
  * game UI words and scrolled web text resolve in sub-millisecond time.
  */
 class TranslationEngine(private val context: Context) {
@@ -46,7 +46,6 @@ class TranslationEngine(private val context: Context) {
     private val translatorMutex = Mutex()
     private val downloadLocks = mutableMapOf<String, Mutex>()
 
-    // Key: "$sourceLang|$normalizedSourceText" -> translated English text
     private val translationCache = LruCache<String, String>(2500)
 
     private val _downloadedLanguages = MutableStateFlow<Set<String>>(emptySet())
@@ -55,12 +54,16 @@ class TranslationEngine(private val context: Context) {
     private val _downloadingLanguages = MutableStateFlow<Set<String>>(emptySet())
     val downloadingLanguages: StateFlow<Set<String>> = _downloadingLanguages.asStateFlow()
 
+    @Volatile
+    private var modelsInitialized = false
+
     suspend fun refreshDownloadedModels(): Set<String> = withContext(Dispatchers.IO) {
         val models = runCatching {
             modelManager.getDownloadedModels(TranslateRemoteModel::class.java).await()
         }.getOrDefault(emptySet())
         val codes = models.map { it.language }.toSet()
         _downloadedLanguages.value = codes
+        modelsInitialized = true
         codes
     }
 
@@ -70,19 +73,24 @@ class TranslationEngine(private val context: Context) {
                 downloadLocks.getOrPut(mlKitCode) { Mutex() }
             }
             lock.withLock {
-                if (_downloadedLanguages.value.contains(mlKitCode)) return@withLock true
+                if (!modelsInitialized) refreshDownloadedModels()
+                val hasSource = _downloadedLanguages.value.contains(mlKitCode)
+                val hasEnglish = _downloadedLanguages.value.contains(TranslateLanguage.ENGLISH)
+                if (hasSource && hasEnglish) return@withLock true
+
                 _downloadingLanguages.value = _downloadingLanguages.value + mlKitCode
                 try {
-                    val model = TranslateRemoteModel.Builder(mlKitCode).build()
                     val conditionsBuilder = DownloadConditions.Builder()
                     if (requireWifi) conditionsBuilder.requireWifi()
-                    modelManager.download(model, conditionsBuilder.build()).await()
-                    // Also make sure English target model is downloaded
-                    if (mlKitCode != TranslateLanguage.ENGLISH &&
-                        !_downloadedLanguages.value.contains(TranslateLanguage.ENGLISH)
-                    ) {
+                    val conditions = conditionsBuilder.build()
+
+                    if (!hasSource) {
+                        val model = TranslateRemoteModel.Builder(mlKitCode).build()
+                        modelManager.download(model, conditions).await()
+                    }
+                    if (mlKitCode != TranslateLanguage.ENGLISH && !hasEnglish) {
                         val enModel = TranslateRemoteModel.Builder(TranslateLanguage.ENGLISH).build()
-                        modelManager.download(enModel, conditionsBuilder.build()).await()
+                        modelManager.download(enModel, conditions).await()
                     }
                     refreshDownloadedModels()
                     true
@@ -117,7 +125,34 @@ class TranslationEngine(private val context: Context) {
     }
 
     /**
-     * Resolves source language (explicit or auto-detected via script + ML Kit Language ID)
+     * Quick offline self-test callable from the Dashboard to verify on-device translation
+     * is healthy before starting the overlay.
+     */
+    suspend fun runSelfTest(configuredSourceCode: String): String = withContext(Dispatchers.Default) {
+        if (!modelsInitialized) refreshDownloadedModels()
+        val (sampleCode, sampleText) = when (configuredSourceCode) {
+            "ko" -> "ko" to "새로운 모험을 시작하세요"
+            "zh" -> "zh" to "开始新的冒险"
+            "hi" -> "hi" to "नया खेल शुरू करें"
+            "es" -> "es" to "Comenzar nueva aventura"
+            "fr" -> "fr" to "Commencer une nouvelle aventure"
+            else -> "ja" to "新しい冒険を始める"
+        }
+        val res = translateToEnglish(
+            text = sampleText,
+            configuredSourceCode = sampleCode,
+            ocrLangHint = sampleCode,
+            skipEnglish = false
+        )
+        if (res != null) {
+            "Engine OK (${sampleCode.uppercase()}→EN): \"$sampleText\" → \"${res.translatedText}\""
+        } else {
+            "Model ${sampleCode.uppercase()} not ready yet — tap Download Core Asian Pack in Languages."
+        }
+    }
+
+    /**
+     * Resolves source language (explicit or auto-detected via script + bundled ML Kit Language ID)
      * and translates [text] into English using on-device neural translation.
      */
     suspend fun translateToEnglish(
@@ -128,6 +163,10 @@ class TranslationEngine(private val context: Context) {
     ): TranslationResult? = withContext(Dispatchers.Default) {
         val cleaned = text.trim()
         if (cleaned.isEmpty()) return@withContext null
+
+        if (!modelsInitialized) {
+            refreshDownloadedModels()
+        }
 
         val sourceCode = resolveSourceLanguage(cleaned, configuredSourceCode, ocrLangHint)
             ?: return@withContext null
@@ -151,8 +190,9 @@ class TranslationEngine(private val context: Context) {
 
         val mlKitSource = TranslateLanguage.fromLanguageTag(sourceCode) ?: return@withContext null
 
-        // Ensure model is available (auto-downloads seamlessly on first encounter)
-        if (!_downloadedLanguages.value.contains(mlKitSource)) {
+        // Ensure both source and English models are available
+        val ready = _downloadedLanguages.value
+        if (!ready.contains(mlKitSource) || !ready.contains(TranslateLanguage.ENGLISH)) {
             val downloaded = downloadLanguageModel(mlKitSource, requireWifi = false)
             if (!downloaded) return@withContext null
         }
@@ -160,6 +200,8 @@ class TranslationEngine(private val context: Context) {
         val translator = getOrCreateTranslator(mlKitSource)
         val translated = runCatching {
             translator.translate(cleaned).await().trim()
+        }.onFailure { e ->
+            Log.w(TAG, "Translate call failed ($mlKitSource->en): ${e.message}")
         }.getOrNull() ?: return@withContext null
 
         if (translated.isEmpty()) return@withContext null
@@ -183,10 +225,9 @@ class TranslationEngine(private val context: Context) {
                 ?: TranslateLanguage.fromLanguageTag(configuredSourceCode)
         }
 
-        // 1. Fast Unicode script analysis (instant for Japanese Kana, Hangul, Devanagari, Vietnamese, etc.)
+        // 1. Fast Unicode script analysis
         val scriptInfo = ScriptClassifier.analyze(text)
         if (scriptInfo.guessedLangCode != null) {
-            // Disambiguate pure Kanji (no Kana) between Chinese & Japanese using ML Kit Language ID
             if (scriptInfo.guessedLangCode == "zh") {
                 val identified = identifyLanguageSafe(text)
                 if (identified == "ja" || identified == "zh") return identified
@@ -196,7 +237,7 @@ class TranslationEngine(private val context: Context) {
             return scriptInfo.guessedLangCode
         }
 
-        // 2. ML Kit Language ID for Latin-script languages (Indonesian, Malay, Spanish, French, German, etc.)
+        // 2. Bundled ML Kit Language ID for Latin-script languages
         val identified = identifyLanguageSafe(text)
         if (identified != null && identified != "und") {
             return TranslateLanguage.fromLanguageTag(identified)

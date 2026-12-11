@@ -9,11 +9,9 @@ datastore = "1.2.0"
 window = "1.5.1"
 material = "1.13.0"
 coroutines = "1.10.2"
-mlkitTextLatin = "19.0.2"
-mlkitTextScript = "16.0.2"
-mlkitLanguageId = "17.0.0"
+mlkitTextBundled = "16.0.1"
+mlkitLanguageIdBundled = "17.0.6"
 mlkitTranslate = "17.0.3"
-playServicesBase = "18.9.0"
 junit = "4.13.2"
 
 [libraries]
@@ -35,14 +33,16 @@ google-material = { group = "com.google.android.material", name = "material", ve
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-coroutines-play-services = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-play-services", version.ref = "coroutines" }
 
-mlkit-text-recognition = { group = "com.google.android.gms", name = "play-services-mlkit-text-recognition", version.ref = "mlkitTextLatin" }
-mlkit-text-recognition-chinese = { group = "com.google.android.gms", name = "play-services-mlkit-text-recognition-chinese", version.ref = "mlkitTextScript" }
-mlkit-text-recognition-japanese = { group = "com.google.android.gms", name = "play-services-mlkit-text-recognition-japanese", version.ref = "mlkitTextScript" }
-mlkit-text-recognition-korean = { group = "com.google.android.gms", name = "play-services-mlkit-text-recognition-korean", version.ref = "mlkitTextScript" }
-mlkit-text-recognition-devanagari = { group = "com.google.android.gms", name = "play-services-mlkit-text-recognition-devanagari", version.ref = "mlkitTextScript" }
-mlkit-language-id = { group = "com.google.android.gms", name = "play-services-mlkit-language-id", version.ref = "mlkitLanguageId" }
+# Bundled ML Kit Text Recognition v2 + Language ID (16 KB ELF aligned; works immediately on sideloaded APKs)
+mlkit-text-recognition = { group = "com.google.mlkit", name = "text-recognition", version.ref = "mlkitTextBundled" }
+mlkit-text-recognition-chinese = { group = "com.google.mlkit", name = "text-recognition-chinese", version.ref = "mlkitTextBundled" }
+mlkit-text-recognition-japanese = { group = "com.google.mlkit", name = "text-recognition-japanese", version.ref = "mlkitTextBundled" }
+mlkit-text-recognition-korean = { group = "com.google.mlkit", name = "text-recognition-korean", version.ref = "mlkitTextBundled" }
+mlkit-text-recognition-devanagari = { group = "com.google.mlkit", name = "text-recognition-devanagari", version.ref = "mlkitTextBundled" }
+mlkit-language-id = { group = "com.google.mlkit", name = "language-id", version.ref = "mlkitLanguageIdBundled" }
+
+# On-device offline neural translation (59 languages including major Asian & global languages)
 mlkit-translate = { group = "com.google.mlkit", name = "translate", version.ref = "mlkitTranslate" }
-play-services-base = { group = "com.google.android.gms", name = "play-services-base", version.ref = "playServicesBase" }
 
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 

@@ -3,6 +3,7 @@ package com.lingolens.overlay
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import com.lingolens.overlay.compat.CrashDiagnostics
 import com.lingolens.overlay.data.SettingsRepository
 import com.lingolens.overlay.ocr.TranslationEngine
 
@@ -17,6 +18,7 @@ class LingoLensApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        CrashDiagnostics.installUncaughtHandler(this)
         settingsRepository = SettingsRepository(this)
         translationEngine = TranslationEngine(this)
         createNotificationChannel()

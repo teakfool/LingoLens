@@ -6,6 +6,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lingolens.overlay.LingoLensApp
+import com.lingolens.overlay.compat.CrashDiagnostics
 import com.lingolens.overlay.compat.DeviceCompat
 import com.lingolens.overlay.model.OverlayConfig
 import com.lingolens.overlay.model.ServiceRuntimeState
@@ -39,8 +40,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _packMessage = MutableStateFlow<String?>(null)
     val packMessage: StateFlow<String?> = _packMessage.asStateFlow()
 
+    private val _selfTestResult = MutableStateFlow<String?>(null)
+    val selfTestResult: StateFlow<String?> = _selfTestResult.asStateFlow()
+
+    private val _lastCrashLog = MutableStateFlow<String?>(null)
+    val lastCrashLog: StateFlow<String?> = _lastCrashLog.asStateFlow()
+
     init {
         refreshPermissions()
+        refreshDiagnostics()
         viewModelScope.launch {
             translationEngine.refreshDownloadedModels()
         }
@@ -58,6 +66,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             hasNotifications = notifGranted,
             batteryUnrestricted = DeviceCompat.isIgnoringBatteryOptimizations(ctx)
         )
+    }
+
+    fun refreshDiagnostics() {
+        _lastCrashLog.value = CrashDiagnostics.getLastError(getApplication())
+    }
+
+    fun clearDiagnostics() {
+        CrashDiagnostics.clear(getApplication())
+        _lastCrashLog.value = null
+    }
+
+    fun runEngineSelfTest() {
+        viewModelScope.launch {
+            _selfTestResult.value = "Testing offline neural translator…"
+            val result = translationEngine.runSelfTest(config.value.sourceLanguageCode)
+            _selfTestResult.value = result
+        }
     }
 
     fun updateConfig(transform: (OverlayConfig) -> OverlayConfig) {
@@ -89,10 +114,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val count = translationEngine.downloadCoreAsianPack()
             _packMessage.value = "Asian Pack ready ($count/6 offline models installed)"
         }
-    }
-
-    fun clearStatusMessage() {
-        _packMessage.value = null
     }
 
     fun stopOverlayService() {

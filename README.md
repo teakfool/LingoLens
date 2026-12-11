@@ -4,8 +4,14 @@
 
 ## Direct Android APK Download
 
-- **[Download `LingoLens-v1.0.0.apk` (32 MB, ARM64 + ARM32, signed & 16 KB aligned)](https://github.com/teakfool/LingoLens/raw/main/releases/LingoLens-v1.0.0.apk)**
-- **SHA-256:** `786666d33b2181b92f3c4cbdc6bc01bd836cdbf3ffd68b34609564565a46f017`
+- **[Download `LingoLens-v1.1.0.apk` (37 MB, ARM64, signed & 16 KB aligned — Galaxy S25 Ultra / Android 17 / One UI 9.0 fix)](https://github.com/teakfool/LingoLens/raw/main/releases/LingoLens-v1.1.0.apk)**
+- **SHA-256:** `f53a190ad2ab34851cf8bc9ad8f2fbb753e202f58b0299e97140fdaf39f5fec0`
+
+### What's Fixed in v1.1.0 (Samsung S25 Ultra / Android 17 / One UI 9.0)
+- **Bundled 5-Script Offline OCR & Language ID:** Replaced Play Store-dependent dynamic ML Kit OCR modules with bundled 16 KB-aligned offline OCR (Japanese, Chinese, Korean, Devanagari, Latin) + Language ID so sideloaded APKs translate immediately with zero module download errors.
+- **Fixed Android 14–17 `MediaProjection` Crash Loop:** Resizes the existing `VirtualDisplay` in place (`resize()` + `setSurface()`) instead of releasing/recreating it, and uses `START_NOT_STICKY`.
+- **Fixed Single-App Memory/Battery Furnace:** Repaired the `ocrInFlight` guard so at most 1 OCR pass runs at a time, replaced 270 MB/s per-frame Bitmap allocations with a single Adreno-safe reusable row-bounded Bitmap, added a 64-point raw buffer static-screen fingerprint (<1% CPU when static), and added automatic Screen-Off sleep.
+- **Fixed Android 17 / One UI 9 Overlay & Widget Glitches:** Uses `WindowContext(TYPE_APPLICATION_OVERLAY)`, adds `FLAG_NOT_FOCUSABLE` to the expanded floating panel, prevents SeekBar mid-drag teardown, waits for foreground service confirmation before minimizing, and adds an in-app **Test Offline Translation Engine** button + copyable crash diagnostics.
 
 ## Key Capabilities
 

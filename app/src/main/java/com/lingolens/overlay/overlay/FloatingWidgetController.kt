@@ -21,6 +21,7 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
+import com.lingolens.overlay.compat.CrashDiagnostics
 import com.lingolens.overlay.compat.DeviceCompat
 import com.lingolens.overlay.data.SettingsRepository
 import com.lingolens.overlay.model.LanguageCatalog
@@ -28,7 +29,6 @@ import com.lingolens.overlay.model.OverlayConfig
 import com.lingolens.overlay.model.OverlayThemePreset
 import com.lingolens.overlay.model.TextGranularity
 import com.lingolens.overlay.model.TrackingProfile
-import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -36,6 +36,14 @@ import kotlin.math.roundToInt
  * Unobtrusive floating bubble + expandable real-time customization panel that sits above
  * browsers, games, and any other Android app so users can customize language, grey theme,
  * opacity, text size, Focus Box, and fluid tracking without leaving their app.
+ *
+ * v1.1.0 fixes:
+ * - Adds `FLAG_NOT_FOCUSABLE` to the expanded panel so opening it never steals window focus
+ *   or drops Android 14–17 Single-App MediaProjection visibility.
+ * - Guards slider drags (`isDraggingSlider`) so `updateConfig()` never tears down a `SeekBar`
+ *   while the user's finger is actively moving it.
+ * - Shows a compact live status line inside the floating panel so users can verify OCR & language
+ *   status directly over their browser or game.
  */
 class FloatingWidgetController(
     private val context: Context,
@@ -58,9 +66,12 @@ class FloatingWidgetController(
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var panelView: LinearLayout? = null
     private var panelParams: WindowManager.LayoutParams? = null
+    private var statusTextView: TextView? = null
 
     private var isPanelOpen = false
     private var isPaused = false
+    private var isDraggingSlider = false
+    private var lastLiveStatus = "Watching screen…"
     private var config: OverlayConfig = settingsRepository.currentConfig
     private var lastTapMs = 0L
 
@@ -88,21 +99,26 @@ class FloatingWidgetController(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = screenW - bubbleSizePx - edgeMarginPx
+            x = (screenW - bubbleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
             // Avoid Samsung One UI Edge Panel handle region
             y = DeviceCompat.getSafeFloatingWidgetInitialY(screenH)
             layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         }
 
-        windowManager.addView(bubble, params)
-        bubbleView = bubble
-        bubbleParams = params
-        scheduleIdleDim()
+        runCatching {
+            windowManager.addView(bubble, params)
+            bubbleView = bubble
+            bubbleParams = params
+            scheduleIdleDim()
+        }.onFailure { t ->
+            CrashDiagnostics.recordError(context, "FloatingWidget.attach", t)
+        }
     }
 
     fun detach() {
         mainHandler.removeCallbacks(idleDimRunnable)
+        mainHandler.removeCallbacks(singleTapRunnable)
         closePanel()
         bubbleView?.let { v ->
             runCatching { windowManager.removeView(v) }
@@ -116,7 +132,7 @@ class FloatingWidgetController(
         screenH = newH
         val bp = bubbleParams ?: return
         val bv = bubbleView ?: return
-        bp.x = if (bp.x > screenW / 2) screenW - bubbleSizePx - edgeMarginPx else edgeMarginPx
+        bp.x = if (bp.x > screenW / 2) (screenW - bubbleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx) else edgeMarginPx
         bp.y = bp.y.coerceIn(dp(48), (screenH - bubbleSizePx - dp(48)).coerceAtLeast(dp(48)))
         runCatching { windowManager.updateViewLayout(bv, bp) }
         if (isPanelOpen) {
@@ -127,7 +143,7 @@ class FloatingWidgetController(
     fun updateConfig(newConfig: OverlayConfig) {
         config = newConfig
         refreshBubbleAppearance()
-        if (isPanelOpen) {
+        if (isPanelOpen && !isDraggingSlider) {
             rebuildPanelContents()
         }
     }
@@ -135,15 +151,16 @@ class FloatingWidgetController(
     fun setPausedState(paused: Boolean) {
         isPaused = paused
         refreshBubbleAppearance()
-        if (isPanelOpen) {
+        if (isPanelOpen && !isDraggingSlider) {
             rebuildPanelContents()
         }
     }
 
-    /**
-     * Reports the screen rectangles currently occupied by the floating bubble and (if open)
-     * quick customization panel so OCR and optical flow exclude our own UI.
-     */
+    fun updateLiveStatus(status: String) {
+        lastLiveStatus = status
+        statusTextView?.text = status
+    }
+
     fun getOccupiedScreenRects(): List<RectF> {
         val rects = mutableListOf<RectF>()
         bubbleParams?.let { bp ->
@@ -222,7 +239,6 @@ class FloatingWidgetController(
                     } else {
                         val now = SystemClock.elapsedRealtime()
                         if (now - lastTapMs < 290L) {
-                            // Double tap -> instant pause/resume!
                             lastTapMs = 0L
                             mainHandler.removeCallbacks(singleTapRunnable)
                             onTogglePause()
@@ -266,7 +282,7 @@ class FloatingWidgetController(
         val bp = bubbleParams ?: return
         val bv = bubbleView ?: return
         val targetX = if (bp.x + bubbleSizePx / 2 >= screenW / 2) {
-            screenW - bubbleSizePx - edgeMarginPx
+            (screenW - bubbleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
         } else {
             edgeMarginPx
         }
@@ -297,10 +313,11 @@ class FloatingWidgetController(
         if (isPanelOpen) closePanel() else openPanel()
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun openPanel() {
         if (isPanelOpen) return
         wakeBubbleOpacity()
-        val panelWidth = dp(292).coerceAtMost(screenW - dp(24))
+        val panelWidth = dp(296).coerceAtMost((screenW - dp(24)).coerceAtLeast(dp(220)))
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(12))
@@ -315,13 +332,16 @@ class FloatingWidgetController(
 
         val bp = bubbleParams
         val startX = ((screenW - panelWidth) / 2).coerceAtLeast(dp(12))
-        val startY = ((bp?.y ?: dp(140)) - dp(120)).coerceIn(dp(44), (screenH - dp(410)).coerceAtLeast(dp(44)))
+        val startY = ((bp?.y ?: dp(140)) - dp(120)).coerceIn(dp(44), (screenH - dp(430)).coerceAtLeast(dp(44)))
 
+        // FLAG_NOT_FOCUSABLE keeps the underlying browser/game focused and prevents
+        // Android 14–17 Single-App MediaProjection visibility dropouts!
         val params = WindowManager.LayoutParams(
             panelWidth,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
@@ -346,12 +366,21 @@ class FloatingWidgetController(
         panelParams = params
         isPanelOpen = true
         rebuildPanelContents()
-        windowManager.addView(container, params)
+        runCatching {
+            windowManager.addView(container, params)
+        }.onFailure { t ->
+            isPanelOpen = false
+            panelView = null
+            panelParams = null
+            CrashDiagnostics.recordError(context, "FloatingWidget.openPanel", t)
+        }
     }
 
     private fun closePanel() {
         if (!isPanelOpen) return
         isPanelOpen = false
+        isDraggingSlider = false
+        statusTextView = null
         panelView?.let { pv ->
             runCatching { windowManager.removeView(pv) }
         }
@@ -387,10 +416,21 @@ class FloatingWidgetController(
         header.addView(makeMiniIconButton("✕") { closePanel() })
         root.addView(header)
 
+        // Compact live status telemetry line
+        val statusTv = TextView(context).apply {
+            text = lastLiveStatus
+            setTextColor(Color.rgb(148, 163, 184))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding(0, dp(3), 0, dp(4))
+            maxLines = 2
+        }
+        statusTextView = statusTv
+        root.addView(statusTv)
+
         // 2. Primary action buttons (Pause / Focus Box / Stop)
         val actions = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(10), 0, dp(8))
+            setPadding(0, dp(6), 0, dp(8))
         }
         actions.addView(
             makePillButton(
@@ -448,7 +488,7 @@ class FloatingWidgetController(
         langScroll.addView(langRow)
         root.addView(langScroll)
 
-        // 4. Overlay Style Presets (Translucent Grey / Adaptive / Dark / Light / Game HC)
+        // 4. Overlay Style Presets
         root.addView(makeSectionLabel("Overlay Style"))
         val themeScroll = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
@@ -470,7 +510,7 @@ class FloatingWidgetController(
         themeScroll.addView(themeRow)
         root.addView(themeScroll)
 
-        // 5. Live Opacity Slider
+        // 5. Live Opacity Slider (guarded against mid-drag teardown!)
         val opacityPct = (config.backgroundOpacity * 100).roundToInt()
         val opacityLabel = makeSectionLabel("Backdrop Opacity: $opacityPct%")
         root.addView(opacityLabel)
@@ -485,12 +525,16 @@ class FloatingWidgetController(
                         settingsRepository.update { it.copy(backgroundOpacity = pct / 100f) }
                     }
                 }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
+                override fun onStartTrackingTouch(sb: SeekBar?) {
+                    isDraggingSlider = true
+                }
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    isDraggingSlider = false
+                }
             })
         })
 
-        // 6. Live Text Scale Slider
+        // 6. Live Text Scale Slider (guarded against mid-drag teardown!)
         val scalePct = (config.textScale * 100).roundToInt()
         val scaleLabel = makeSectionLabel("Text Size: $scalePct%")
         root.addView(scaleLabel)
@@ -505,8 +549,12 @@ class FloatingWidgetController(
                         settingsRepository.update { it.copy(textScale = pct / 100f) }
                     }
                 }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
+                override fun onStartTrackingTouch(sb: SeekBar?) {
+                    isDraggingSlider = true
+                }
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    isDraggingSlider = false
+                }
             })
         })
 

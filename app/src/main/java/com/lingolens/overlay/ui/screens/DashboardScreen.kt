@@ -20,11 +20,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Translate
@@ -38,12 +41,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -61,13 +68,19 @@ fun DashboardScreen(
     permissions: PermissionSnapshot,
     deviceProfile: DeviceCompat.DeviceProfile,
     downloadedCount: Int,
+    selfTestResult: String?,
+    lastCrashLog: String?,
     onRequestOverlayPermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRequestBatteryUnrestricted: () -> Unit,
     onLaunchOverlay: () -> Unit,
     onTogglePause: () -> Unit,
-    onStopOverlay: () -> Unit
+    onStopOverlay: () -> Unit,
+    onRunSelfTest: () -> Unit,
+    onClearCrashLog: () -> Unit
 ) {
+    val clipboard = LocalClipboardManager.current
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -96,12 +109,12 @@ fun DashboardScreen(
                 }
                 Column {
                     Text(
-                        text = "LingoLens",
+                        text = "LingoLens v1.1",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Live Screen Overlay Translator",
+                        text = "Live Screen Overlay Translator • Bundled 5-Script OCR",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -128,6 +141,60 @@ fun DashboardScreen(
                         text = deviceProfile.summaryLabel,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+
+        // Optional Diagnostics Banner if any error was recorded
+        val diagText = serviceState.lastError ?: lastCrashLog
+        if (!diagText.isNullOrBlank()) {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.BugReport,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Last Diagnostic Notice",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFFECACA)
+                            )
+                        }
+                        Row {
+                            TextButton(onClick = { clipboard.setText(AnnotatedString(diagText)) }) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Copy")
+                            }
+                            TextButton(onClick = onClearCrashLog) {
+                                Text("Clear")
+                            }
+                        }
+                    }
+                    Text(
+                        text = diagText.take(420),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = Color(0xFFFEE2E2)
                     )
                 }
             }
@@ -278,9 +345,28 @@ fun DashboardScreen(
                     }
                 }
 
+                // Quick 1-tap Offline Translation Self-Test
+                OutlinedButton(
+                    onClick = onRunSelfTest,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Rounded.Science, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Test Offline Translation Engine")
+                }
+
+                if (!selfTestResult.isNullOrBlank()) {
+                    Text(
+                        text = selfTestResult,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+
                 if (deviceProfile.supportsSingleAppCapture) {
                     Text(
-                        text = "Tip for Android 14–17 & One UI 6–9: Choose \"A single app\" in the screen-share prompt to isolate your browser or game with zero flicker, or \"Entire screen\" to translate across all apps.",
+                        text = "Tip for Galaxy S25 Ultra / One UI 9: Pick \"A single app\" (your browser or game) for zero-flicker live overlays, or \"Entire screen\" to translate across multiple apps.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -331,7 +417,7 @@ fun DashboardScreen(
                 )
 
                 Text(
-                    text = "Offline translation models installed: $downloadedCount • Additional models download automatically on first use.",
+                    text = "Offline translation models installed: $downloadedCount • All 5 OCR script engines (Japanese, Chinese, Korean, Devanagari, Latin) are bundled offline.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -434,7 +520,6 @@ fun OverlayStylePreviewCard(config: OverlayConfig) {
                 fontWeight = FontWeight.SemiBold
             )
 
-            // Dark game scene mockup + Light browser article mockup side-by-side
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -501,7 +586,7 @@ private fun PreviewSceneBox(
         Text(
             text = originalSample,
             style = MaterialTheme.typography.bodySmall,
-            color = if (sceneIsLight) Color(0xFF64748B) else Color(0xFF64748B),
+            color = Color(0xFF64748B),
             modifier = Modifier.align(Alignment.BottomStart)
         )
         Box(
