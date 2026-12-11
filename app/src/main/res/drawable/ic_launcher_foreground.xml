@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer subtle cyan glow ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,22 A32,32 0 1,1 53.99,22 Z"
+        android:strokeWidth="3.5"
+        android:strokeColor="#38BDF8" />
+    <!-- Translucent slate lens disc -->
+    <path
+        android:fillColor="#1E293B"
+        android:pathData="M54,26 A28,28 0 1,1 53.99,26 Z" />
+    <!-- Stylized A / Kanji translation bridge glyph -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M39,40 L55,40 L55,43.5 L48.5,43.5 L48.5,46 L54,46 L54,49 L48.5,49 C47.8,53.5 45.2,57.4 40.5,60.2 L38.5,57.5 C42.4,55.4 44.5,52.4 45.2,49 L39,49 L39,46 L45.3,46 L45.3,43.5 L39,43.5 Z" />
+    <!-- Flowing live-translation arrow & Latin 'A' badge -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M58,47 L67.5,69 L63.6,69 L61.5,63.8 L53.5,63.8 L51.4,69 L47.5,69 L57,47 Z M54.8,60.5 L60.2,60.5 L57.5,53.4 Z" />
+    <!-- Live pulse dot -->
+    <path
+        android:fillColor="#22D3EE"
+        android:pathData="M67,37 A4,4 0 1,1 66.99,37 Z" />
+</vector>

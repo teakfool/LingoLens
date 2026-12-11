@@ -1,0 +1,121 @@
+package com.lingolens.overlay.data
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.lingolens.overlay.model.CaptureStrategy
+import com.lingolens.overlay.model.LanguageCatalog
+import com.lingolens.overlay.model.NormalizedRegion
+import com.lingolens.overlay.model.OcrScript
+import com.lingolens.overlay.model.OverlayConfig
+import com.lingolens.overlay.model.OverlayThemePreset
+import com.lingolens.overlay.model.TextGranularity
+import com.lingolens.overlay.model.TrackingProfile
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+private val Context.overlayDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "lingolens_overlay_prefs"
+)
+
+class SettingsRepository(private val context: Context) {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private object Keys {
+        val SOURCE_LANG = stringPreferencesKey("source_lang")
+        val AUTO_ASIA_SCRIPT = stringPreferencesKey("auto_asia_script")
+        val THEME_PRESET = stringPreferencesKey("theme_preset")
+        val BG_OPACITY = floatPreferencesKey("bg_opacity")
+        val TEXT_SCALE = floatPreferencesKey("text_scale")
+        val CORNER_RADIUS = floatPreferencesKey("corner_radius")
+        val GRANULARITY = stringPreferencesKey("granularity")
+        val TRACKING_PROFILE = stringPreferencesKey("tracking_profile")
+        val CAPTURE_STRATEGY = stringPreferencesKey("capture_strategy")
+        val FLUID_MOTION = booleanPreferencesKey("fluid_motion")
+        val SHOW_BORDER = booleanPreferencesKey("show_border")
+        val SKIP_ENGLISH = booleanPreferencesKey("skip_english")
+        val AUTO_HIDE_WIDGET = booleanPreferencesKey("auto_hide_widget")
+        val USE_FOCUS_REGION = booleanPreferencesKey("use_focus_region")
+        val REGION_LEFT = floatPreferencesKey("region_left")
+        val REGION_TOP = floatPreferencesKey("region_top")
+        val REGION_RIGHT = floatPreferencesKey("region_right")
+        val REGION_BOTTOM = floatPreferencesKey("region_bottom")
+        val CLOUD_VISION_KEY = stringPreferencesKey("cloud_vision_key")
+    }
+
+    val configFlow: StateFlow<OverlayConfig> = context.overlayDataStore.data
+        .map { prefs ->
+            OverlayConfig(
+                sourceLanguageCode = prefs[Keys.SOURCE_LANG] ?: LanguageCatalog.AUTO_DETECT_CODE,
+                targetLanguageCode = "en",
+                autoDetectPrimaryAsiaScript = parseEnum(prefs[Keys.AUTO_ASIA_SCRIPT], OcrScript.JAPANESE),
+                themePreset = parseEnum(prefs[Keys.THEME_PRESET], OverlayThemePreset.ADAPTIVE_FROSTED),
+                backgroundOpacity = (prefs[Keys.BG_OPACITY] ?: 0.82f).coerceIn(0.30f, 0.96f),
+                textScale = (prefs[Keys.TEXT_SCALE] ?: 1.0f).coerceIn(0.75f, 1.40f),
+                cornerRadiusDp = (prefs[Keys.CORNER_RADIUS] ?: 7f).coerceIn(2f, 16f),
+                granularity = parseEnum(prefs[Keys.GRANULARITY], TextGranularity.LINE),
+                trackingProfile = parseEnum(prefs[Keys.TRACKING_PROFILE], TrackingProfile.GAMING_FLUID),
+                captureStrategy = parseEnum(prefs[Keys.CAPTURE_STRATEGY], CaptureStrategy.AUTO_SMART),
+                fluidMotionTrackingEnabled = prefs[Keys.FLUID_MOTION] ?: true,
+                showBorderGlow = prefs[Keys.SHOW_BORDER] ?: true,
+                skipEnglishText = prefs[Keys.SKIP_ENGLISH] ?: true,
+                autoHideWidgetOpacity = prefs[Keys.AUTO_HIDE_WIDGET] ?: true,
+                useFocusRegion = prefs[Keys.USE_FOCUS_REGION] ?: false,
+                focusRegion = NormalizedRegion(
+                    left = prefs[Keys.REGION_LEFT] ?: 0.05f,
+                    top = prefs[Keys.REGION_TOP] ?: 0.60f,
+                    right = prefs[Keys.REGION_RIGHT] ?: 0.95f,
+                    bottom = prefs[Keys.REGION_BOTTOM] ?: 0.94f
+                ),
+                cloudVisionApiKey = prefs[Keys.CLOUD_VISION_KEY] ?: ""
+            )
+        }
+        .stateIn(scope, SharingStarted.Eagerly, OverlayConfig())
+
+    val currentConfig: OverlayConfig
+        get() = configFlow.value
+
+    fun update(transform: (OverlayConfig) -> OverlayConfig) {
+        val next = transform(configFlow.value)
+        scope.launch {
+            context.overlayDataStore.edit { prefs ->
+                prefs[Keys.SOURCE_LANG] = next.sourceLanguageCode
+                prefs[Keys.AUTO_ASIA_SCRIPT] = next.autoDetectPrimaryAsiaScript.name
+                prefs[Keys.THEME_PRESET] = next.themePreset.name
+                prefs[Keys.BG_OPACITY] = next.backgroundOpacity.coerceIn(0.30f, 0.96f)
+                prefs[Keys.TEXT_SCALE] = next.textScale.coerceIn(0.75f, 1.40f)
+                prefs[Keys.CORNER_RADIUS] = next.cornerRadiusDp.coerceIn(2f, 16f)
+                prefs[Keys.GRANULARITY] = next.granularity.name
+                prefs[Keys.TRACKING_PROFILE] = next.trackingProfile.name
+                prefs[Keys.CAPTURE_STRATEGY] = next.captureStrategy.name
+                prefs[Keys.FLUID_MOTION] = next.fluidMotionTrackingEnabled
+                prefs[Keys.SHOW_BORDER] = next.showBorderGlow
+                prefs[Keys.SKIP_ENGLISH] = next.skipEnglishText
+                prefs[Keys.AUTO_HIDE_WIDGET] = next.autoHideWidgetOpacity
+                prefs[Keys.USE_FOCUS_REGION] = next.useFocusRegion
+                prefs[Keys.REGION_LEFT] = next.focusRegion.left.coerceIn(0f, 0.95f)
+                prefs[Keys.REGION_TOP] = next.focusRegion.top.coerceIn(0f, 0.95f)
+                prefs[Keys.REGION_RIGHT] = next.focusRegion.right.coerceIn(0.05f, 1f)
+                prefs[Keys.REGION_BOTTOM] = next.focusRegion.bottom.coerceIn(0.05f, 1f)
+                prefs[Keys.CLOUD_VISION_KEY] = next.cloudVisionApiKey.trim()
+            }
+        }
+    }
+
+    private inline fun <reified T : Enum<T>> parseEnum(raw: String?, fallback: T): T {
+        if (raw == null) return fallback
+        return runCatching { enumValueOf<T>(raw) }.getOrDefault(fallback)
+    }
+}

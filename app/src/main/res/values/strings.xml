@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LingoLens</string>
+    <string name="notification_channel_name">Live Translation Overlay</string>
+    <string name="notification_channel_desc">Keeps live on-screen translation running smoothly over browsers and games.</string>
+    <string name="notification_title">LingoLens Active</string>
+    <string name="notification_text_live">Translating on-screen text to English</string>
+    <string name="notification_text_paused">Live translation paused — tap widget to resume</string>
+</resources>
