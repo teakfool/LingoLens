@@ -2,6 +2,11 @@
 
 **LingoLens** is a native Android Kotlin live screen-translation overlay designed for reading foreign-language articles and playing foreign-language mobile games without ever leaving your browser or game.
 
+## Direct Android APK Download
+
+- **[Download `LingoLens-v1.0.0.apk` (32 MB, ARM64 + ARM32, signed & 16 KB aligned)](https://github.com/teakfool/LingoLens/raw/main/releases/LingoLens-v1.0.0.apk)**
+- **SHA-256:** `786666d33b2181b92f3c4cbdc6bc01bd836cdbf3ffd68b34609564565a46f017`
+
 ## Key Capabilities
 
 1. **Launchable App + Draggable Floating Customization Widget**

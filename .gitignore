@@ -11,4 +11,5 @@
 *.jks
 *.keystore
 signing/
-releases/
+releases/*
+!releases/LingoLens-v1.0.0.apk
