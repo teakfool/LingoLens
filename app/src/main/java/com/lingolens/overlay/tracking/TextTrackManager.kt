@@ -52,7 +52,7 @@ class TextTrackManager(
         var targetAlpha: Float = 1f,
         var velocityX: Float = 0f,
         var velocityY: Float = 0f,
-        var predictionRemainingSec: Float = 0f,
+        var predictionElapsedSec: Float = 0f,
         var staleCycles: Int = 0,
         var lastSeenMs: Long = 0L
     )
@@ -62,8 +62,8 @@ class TextTrackManager(
     private var nextTrackId = 1L
 
     /**
-     * Propagates high-precision sub-pixel optical flow immediately to all active tracks
-     * and updates their smoothed velocity vectors for 120 Hz inter-frame extrapolation.
+     * Propagates high-precision sub-pixel optical flow to the true measured anchor (`targetBox`)
+     * and updates smoothed velocity for non-mutating 120 Hz visual lookahead (zero double-counting!).
      */
     fun applyVisualMotion(
         motion: FrameMotionEstimator.MotionResult,
@@ -72,7 +72,7 @@ class TextTrackManager(
         dtSeconds: Float
     ): Boolean = synchronized(lock) {
         if (!motion.hasReliableMotion || tracks.isEmpty()) return false
-        val safeDt = dtSeconds.coerceIn(0.012f, 0.20f)
+        val safeDt = dtSeconds.coerceIn(0.010f, 0.16f)
         var anyMoved = false
 
         val iterator = tracks.values.iterator()
@@ -81,16 +81,19 @@ class TextTrackManager(
             val (dx, dy) = motion.sampleMotionFor(track.targetBox, screenWidth, screenHeight)
             val mag = hypot(dx, dy)
             if (mag > 0.25f) {
+                // Always update TRUE anchor solely with measured optical-flow delta
                 track.targetBox = track.targetBox.offset(dx, dy)
-                // Also immediately shift displayBox by 55% of measured delta to slash latency
-                // while leaving 45% to critically-damped smoothing for zero sub-pixel jitter!
-                track.displayBox = track.displayBox.offset(dx * 0.55f, dy * 0.55f)
 
-                val instVx = (dx / safeDt).coerceIn(-4500f, 4500f)
-                val instVy = (dy / safeDt).coerceIn(-6500f, 6500f)
-                track.velocityX = track.velocityX * 0.35f + instVx * 0.65f
-                track.velocityY = track.velocityY * 0.35f + instVy * 0.65f
-                track.predictionRemainingSec = MAX_PREDICTION_HORIZON_SEC
+                // Gently close any remaining gap between displayBox and true anchor without snapping
+                val gapX = track.targetBox.left - track.displayBox.left
+                val gapY = track.targetBox.top - track.displayBox.top
+                track.displayBox = track.displayBox.offset(gapX * 0.45f, gapY * 0.45f)
+
+                val instVx = (dx / safeDt).coerceIn(-5200f, 5200f)
+                val instVy = (dy / safeDt).coerceIn(-7500f, 7500f)
+                track.velocityX = track.velocityX * 0.30f + instVx * 0.70f
+                track.velocityY = track.velocityY * 0.30f + instVy * 0.70f
+                track.predictionElapsedSec = 0f
                 anyMoved = true
 
                 if (track.targetBox.isOffScreen(screenWidth, screenHeight, margin = 12f)) {
@@ -103,7 +106,7 @@ class TextTrackManager(
                 // Screen stopped moving -> kill residual velocity immediately so pills halt dead-on!
                 track.velocityX = 0f
                 track.velocityY = 0f
-                track.predictionRemainingSec = 0f
+                track.predictionElapsedSec = MAX_PREDICTION_HORIZON_SEC
             }
         }
         anyMoved
@@ -120,7 +123,8 @@ class TextTrackManager(
         screenHeight: Float,
         enableSelfFeedbackFilter: Boolean = true,
         motionCompDx: Float = 0f,
-        motionCompDy: Float = 0f
+        motionCompDy: Float = 0f,
+        isActivelyScrolling: Boolean = false
     ): List<PendingTranslationJob> = synchronized(lock) {
         val pendingJobs = mutableListOf<PendingTranslationJob>()
 
@@ -182,7 +186,13 @@ class TextTrackManager(
             val track = cand.track
             val textChanged = normalizedSimilarity(track.sourceText, obs.sourceText) < 0.88f
 
-            track.targetBox = obs.box
+            // While actively scrolling, blend small OCR box corrections softly so pills never micro-stutter!
+            val boxDrift = track.targetBox.centerDistanceTo(obs.box)
+            track.targetBox = if (isActivelyScrolling && !textChanged && boxDrift < 28f) {
+                track.targetBox.lerpTo(obs.box, 0.35f)
+            } else {
+                obs.box
+            }
             track.backgroundLuminance = track.backgroundLuminance * 0.35f + obs.backgroundLuminance * 0.65f
             track.backgroundColorRgb = obs.backgroundColorRgb
             track.staleCycles = 0
@@ -245,7 +255,6 @@ class TextTrackManager(
             )
         }
 
-        resolveVerticalOverlaps(screenHeight)
         pendingJobs
     }
 
@@ -270,43 +279,48 @@ class TextTrackManager(
     }
 
     /**
-     * Advances velocity-extrapolated prediction + critically-damped interpolation + fade curves
+     * Advances non-mutating visual lead prediction + critically-damped interpolation + fade curves
      * at native display refresh rate (60Hz / 120Hz).
+     *
+     * Because `targetBox` is NEVER permanently mutated by velocity, pills glide smoothly at 120 Hz
+     * between 50–60 Hz optical-flow ticks with ZERO overshoot and ZERO snap-back!
      */
     fun stepAnimation(dtSeconds: Float, stiffness: Float): Boolean = synchronized(lock) {
         if (tracks.isEmpty()) return false
         val safeDt = dtSeconds.coerceIn(0.001f, 0.05f)
         val posAlpha = 1f - exp(-stiffness * safeDt)
-        val fadeSpeed = 8.5f
+        val fadeSpeed = 9.0f
         var stillAnimating = false
 
         val iter = tracks.values.iterator()
         while (iter.hasNext()) {
             val track = iter.next()
 
-            // Short-horizon velocity prediction (<= 42 ms) keeps pills glued to 120 Hz scrolls
-            // between 30 Hz optical-flow updates, then damps smoothly to zero on stop.
-            if (track.predictionRemainingSec > 0f &&
+            val visualTarget = if (track.predictionElapsedSec < MAX_PREDICTION_HORIZON_SEC &&
                 (abs(track.velocityX) > 25f || abs(track.velocityY) > 25f)
             ) {
-                val predDt = min(safeDt, track.predictionRemainingSec)
-                val decay = exp(-14f * predDt)
-                track.targetBox = track.targetBox.offset(
-                    track.velocityX * predDt * 0.45f,
-                    track.velocityY * predDt * 0.45f
-                )
+                track.predictionElapsedSec = min(MAX_PREDICTION_HORIZON_SEC, track.predictionElapsedSec + safeDt)
+                val leadSec = track.predictionElapsedSec
+                val leadX = (track.velocityX * leadSec).coerceIn(-65f, 65f)
+                val leadY = (track.velocityY * leadSec).coerceIn(-90f, 90f)
+                val decay = exp(-12f * safeDt)
                 track.velocityX *= decay
                 track.velocityY *= decay
-                track.predictionRemainingSec = max(0f, track.predictionRemainingSec - predDt)
                 stillAnimating = true
+                track.targetBox.offset(leadX, leadY)
+            } else {
+                // Smoothly decay any tiny leftover velocity so pills settle dead-on at targetBox
+                track.velocityX = 0f
+                track.velocityY = 0f
+                track.targetBox
             }
 
-            val delta = track.displayBox.maxCornerDelta(track.targetBox)
-            if (delta > 0.30f) {
-                track.displayBox = track.displayBox.lerpTo(track.targetBox, posAlpha)
+            val delta = track.displayBox.maxCornerDelta(visualTarget)
+            if (delta > 0.25f) {
+                track.displayBox = track.displayBox.lerpTo(visualTarget, posAlpha)
                 stillAnimating = true
             } else if (delta > 0f) {
-                track.displayBox = track.targetBox
+                track.displayBox = visualTarget
             }
 
             val effectiveTargetAlpha = if (track.translatedText.isNotEmpty()) track.targetAlpha else 0f
@@ -403,7 +417,7 @@ class TextTrackManager(
     }
 
     companion object {
-        private const val MAX_PREDICTION_HORIZON_SEC = 0.042f
+        private const val MAX_PREDICTION_HORIZON_SEC = 0.024f
 
         fun normalizedSimilarity(a: String, b: String): Float {
             val s1 = a.trim().lowercase()

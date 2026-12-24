@@ -118,12 +118,12 @@ fun DashboardScreen(
                 }
                 Column {
                     Text(
-                        text = "LingoLens v1.2",
+                        text = "LingoLens v1.3",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Live Overlay Translator • All 54 Languages Offline (ML Kit + Tesseract 5)",
+                        text = "Live Overlay • 54 Offline Languages • Zero-Overlap Game UI & 60Hz Tracking",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -516,6 +516,7 @@ private fun PermissionRow(
 @Composable
 fun OverlayStylePreviewCard(config: OverlayConfig) {
     val opacityPct = (config.backgroundOpacity * 100).roundToInt()
+    val bubblePct = (config.bubbleWidthScale * 100).roundToInt()
     Card(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -525,12 +526,12 @@ fun OverlayStylePreviewCard(config: OverlayConfig) {
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "Live Preview (${config.themePreset.shortName} • ${config.fontFamily.shortName} • $opacityPct%)",
+                text = "Live Preview (${config.bubbleSizeMode.shortName} $bubblePct% • ${config.themePreset.shortName} • $opacityPct%)",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold
             )
             Text(
-                text = "Underlying foreign glyphs sit directly behind each pill so you can verify zero bleed-through live.",
+                text = "Underlying foreign glyphs sit directly behind each pill so you can verify tight fit and zero bleed-through live.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -540,11 +541,11 @@ fun OverlayStylePreviewCard(config: OverlayConfig) {
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 PreviewSceneBox(
-                    sceneLabel = "Game Scene (Dark)",
+                    sceneLabel = "Game Buttons (Dark)",
                     bgBrush = Brush.linearGradient(listOf(Color(0xFF172033), Color(0xFF28193B))),
                     sampledSurfaceColor = Color(0xFF1F1D37),
-                    originalSample = "必殺技を発動しますか？",
-                    translatedSample = "Activate Ultimate Skill?",
+                    originalSample = "23服三国 • 换区",
+                    translatedSample = "S23 Realm • Switch",
                     sceneIsLight = false,
                     config = config,
                     modifier = Modifier.weight(1f)
@@ -617,7 +618,8 @@ private fun PreviewSceneBox(
         OverlayFontFamily.ROUNDED -> FontFamily.Cursive
     }
     val composeFontWeight = FontWeight(config.fontWeight.weightValue)
-    val fontSizeSp = (12f * config.textScale).coerceIn(10f, 16.5f).sp
+    val scaleFactor = config.textScale * config.bubbleWidthScale.coerceIn(0.82f, 1.18f)
+    val fontSizeSp = (11.5f * scaleFactor).coerceIn(9f, 16.5f).sp
 
     val effectiveOutline = if (config.themePreset == OverlayThemePreset.MINIMAL_SUBTITLE &&
         config.outlineStyle == TextOutlineStyle.NONE
@@ -631,8 +633,9 @@ private fun PreviewSceneBox(
     val textLum = 0.299f * pillText.red + 0.587f * pillText.green + 0.114f * pillText.blue
     val outlineColor = if (textLum >= 0.42f) Color(0xFF06080D) else Color(0xFFF8FAFC)
 
-    val padH = config.pillPaddingDp.coerceIn(3f, 12f).dp
-    val padV = (config.pillPaddingDp.coerceIn(3f, 12f) * 0.65f).dp
+    val padBase = config.pillPaddingDp.coerceIn(1.5f, 10f) * config.bubbleSizeMode.padScale
+    val padH = padBase.coerceAtLeast(2.5f).dp
+    val padV = (padBase * 0.62f).coerceAtLeast(2f).dp
 
     Box(
         modifier = modifier

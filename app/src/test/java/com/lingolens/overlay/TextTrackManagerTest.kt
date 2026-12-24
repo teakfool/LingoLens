@@ -189,4 +189,43 @@ class TextTrackManagerTest {
             boxes.first().top < 690f && boxes.first().top > 630f
         )
     }
+
+    @Test
+    fun velocityPredictionDoesNotDoubleCountTargetAnchor() {
+        val tracker = TextTrackManager(maxStaleOcrCycles = 2)
+        val jobs = tracker.reconcileOcrFrame(
+            observations = listOf(
+                TextTrackManager.OcrObservation(
+                    sourceText = "开始游戏",
+                    box = BoxF(200f, 1200f, 600f, 1280f),
+                    backgroundLuminance = 0.2f,
+                    langHint = "zh"
+                )
+            ),
+            nowMs = 1000L,
+            screenWidth = 1080f,
+            screenHeight = 2400f
+        )
+        tracker.applyTranslationResult(jobs.first().trackId, "开始游戏", "Start Game", "zh")
+
+        // Simulate 5 consecutive 20ms optical-flow ticks scrolling -40px each (total = -200px -> Y=1000)
+        // with 2x 120Hz Choreographer animation steps between each tick.
+        val step = FrameMotionEstimator.MotionResult(
+            globalDxScreen = 0f,
+            globalDyScreen = -40f,
+            residualChangeScore = 0.01f,
+            rawFrameDiffScore = 0.06f,
+            patchMotions = emptyList(),
+            hasReliableMotion = true
+        )
+        repeat(5) {
+            tracker.applyVisualMotion(step, 1080f, 2400f, 0.020f)
+            tracker.stepAnimation(0.008f, 48f)
+            tracker.stepAnimation(0.008f, 48f)
+        }
+
+        // True measured anchor MUST be exact: 1200 - 200 = 1000 (zero velocity double-counting!)
+        val anchorTop = tracker.snapshotTargetBoxes().first().top
+        assertEquals(1000f, anchorTop, 0.5f)
+    }
 }

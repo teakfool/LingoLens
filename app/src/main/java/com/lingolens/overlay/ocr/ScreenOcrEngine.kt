@@ -178,6 +178,7 @@ class ScreenOcrEngine(private val context: Context) {
             var lastError: String? = null
             var bestBoxes = emptyList<DetectedTextBox>()
             var bestScript = scriptPlan.first()
+            var bestScore = -1f
             var totalRawBlocks = 0
 
             for (script in scriptPlan) {
@@ -205,20 +206,54 @@ class ScreenOcrEngine(private val context: Context) {
                 )
 
                 val deduped = deduplicateOverlappingDetections(extracted)
-                if (deduped.size > bestBoxes.size) {
-                    bestBoxes = deduped
+                val cleaned = if (config.granularity != TextGranularity.WORD) {
+                    mergeAdjacentSameLineFragments(deduped)
+                } else {
+                    deduped
+                }
+
+                val hasKana = cleaned.any { containsJapaneseKana(it.sourceText) }
+                val hasHangul = cleaned.any { containsHangul(it.sourceText) }
+                val hasDevanagari = cleaned.any { containsDevanagari(it.sourceText) }
+                val hasCjk = cleaned.any { containsCjkIdeograph(it.sourceText) }
+                val nonAsciiChars = cleaned.sumOf { box -> box.sourceText.count { ch -> ch.code > 127 } }
+
+                var score = cleaned.size * 10f + nonAsciiChars * 1.5f
+                // Strongly favor Chinese OCR when screen has Hanzi/Kanji with ZERO Hiragana/Katakana!
+                if (script == OcrScript.CHINESE && hasCjk && !hasKana) score += 80f
+                if (script == OcrScript.JAPANESE && hasKana) score += 90f
+                if (script == OcrScript.KOREAN && hasHangul) score += 90f
+                if (script == OcrScript.DEVANAGARI && hasDevanagari) score += 90f
+
+                if (score > bestScore && cleaned.isNotEmpty()) {
+                    bestScore = score
+                    bestBoxes = cleaned
                     bestScript = script
                 }
 
-                val hasNonAscii = deduped.any { ScriptClassifier.analyze(it.sourceText).hasNonAsciiLetters }
-                if (hasNonAscii) {
-                    if (config.sourceLanguageCode == LanguageCatalog.AUTO_DETECT_CODE) {
-                        lastAutoMatchedMlScript = script
-                    }
-                    break
-                }
                 if (config.sourceLanguageCode != LanguageCatalog.AUTO_DETECT_CODE) {
                     break
+                }
+
+                // Only break early in AUTO mode when the matched script is unambiguous!
+                // (Pure Hanzi with zero Hiragana/Katakana must still test OcrScript.CHINESE so Simplified Chinese games aren't misread by Japanese OCR!)
+                val unambiguousMatch = when (script) {
+                    OcrScript.JAPANESE -> hasKana
+                    OcrScript.CHINESE -> hasCjk && !hasKana
+                    OcrScript.KOREAN -> hasHangul
+                    OcrScript.DEVANAGARI -> hasDevanagari
+                    else -> false
+                }
+                if (unambiguousMatch) {
+                    lastAutoMatchedMlScript = script
+                    break
+                }
+            }
+
+            if (config.sourceLanguageCode == LanguageCatalog.AUTO_DETECT_CODE && bestBoxes.isNotEmpty()) {
+                val hasNonAscii = bestBoxes.any { ScriptClassifier.analyze(it.sourceText).hasNonAsciiLetters }
+                if (hasNonAscii) {
+                    lastAutoMatchedMlScript = bestScript
                 }
             }
 
@@ -301,8 +336,15 @@ class ScreenOcrEngine(private val context: Context) {
             )
         }
 
+        val deduped = deduplicateOverlappingDetections(out)
+        val finalBoxes = if (granularity != TextGranularity.WORD) {
+            mergeAdjacentSameLineFragments(deduped)
+        } else {
+            deduped
+        }
+
         return OcrOutcome(
-            boxes = deduplicateOverlappingDetections(out),
+            boxes = finalBoxes,
             rawBlockCount = rawList.size,
             activeEngineLabel = "Tesseract 5 (${langCode.uppercase()})"
         )
@@ -323,8 +365,11 @@ class ScreenOcrEngine(private val context: Context) {
         val primary = config.autoDetectPrimaryAsiaScript
         plan += if (primary == OcrScript.TESSERACT_OFFLINE) OcrScript.JAPANESE else primary
 
-        if ("ja" in downloadedTranslateCodes) plan += OcrScript.JAPANESE
+        // Always pair Chinese right after Japanese (and vice-versa) so AUTO detects Simplified Chinese games cleanly!
+        if (OcrScript.JAPANESE in plan) plan += OcrScript.CHINESE
+        if (OcrScript.CHINESE in plan) plan += OcrScript.JAPANESE
         if ("zh" in downloadedTranslateCodes) plan += OcrScript.CHINESE
+        if ("ja" in downloadedTranslateCodes) plan += OcrScript.JAPANESE
         if ("ko" in downloadedTranslateCodes) plan += OcrScript.KOREAN
         if ("hi" in downloadedTranslateCodes || "mr" in downloadedTranslateCodes) plan += OcrScript.DEVANAGARI
 
@@ -520,6 +565,101 @@ class ScreenOcrEngine(private val context: Context) {
         }
         return kept
     }
+
+    /**
+     * Merges horizontally fragmented pieces of the same continuous prose line (common on dense
+     * game footers and articles) while keeping separate buttons distinct by verifying tight
+     * baseline alignment, narrow gap (< 1.05 * lineHeight), and matching perimeter background color.
+     */
+    private fun mergeAdjacentSameLineFragments(boxes: List<DetectedTextBox>): List<DetectedTextBox> {
+        if (boxes.size <= 1) return boxes
+        val sorted = boxes.sortedWith(compareBy<DetectedTextBox> { it.screenRect.top }.thenBy { it.screenRect.left })
+        val merged = mutableListOf<DetectedTextBox>()
+        val used = BooleanArray(sorted.size)
+
+        for (i in sorted.indices) {
+            if (used[i]) continue
+            used[i] = true
+            var acc = sorted[i]
+
+            var extended = true
+            while (extended) {
+                extended = false
+                var bestIdx = -1
+                var bestGap = Float.MAX_VALUE
+
+                for (j in sorted.indices) {
+                    if (used[j]) continue
+                    val cand = sorted[j]
+                    val aRect = acc.screenRect
+                    val bRect = cand.screenRect
+
+                    val minH = max(1f, min(aRect.height(), bRect.height()))
+                    val maxH = max(aRect.height(), bRect.height())
+                    if (maxH / minH > 1.38f) continue
+
+                    val centerYDiff = kotlin.math.abs(aRect.centerY() - bRect.centerY())
+                    if (centerYDiff > minH * 0.35f) continue
+
+                    val gap = bRect.left - aRect.right
+                    if (gap < -minH * 0.25f || gap > minH * 1.05f) continue
+
+                    // Different button backgrounds stay separate! Only merge continuous same-surface text.
+                    if (rgbDistance(acc.backgroundColorRgb, cand.backgroundColorRgb) > 52) continue
+
+                    if (gap < bestGap) {
+                        bestGap = gap
+                        bestIdx = j
+                    }
+                }
+
+                if (bestIdx >= 0) {
+                    used[bestIdx] = true
+                    val next = sorted[bestIdx]
+                    val joiner = if (isNoSpaceScript(acc.sourceText) && isNoSpaceScript(next.sourceText)) "" else " "
+                    val combinedRect = RectF(
+                        min(acc.screenRect.left, next.screenRect.left),
+                        min(acc.screenRect.top, next.screenRect.top),
+                        max(acc.screenRect.right, next.screenRect.right),
+                        max(acc.screenRect.bottom, next.screenRect.bottom)
+                    )
+                    acc = acc.copy(
+                        sourceText = acc.sourceText + joiner + next.sourceText,
+                        screenRect = combinedRect,
+                        backgroundLuminance = (acc.backgroundLuminance + next.backgroundLuminance) * 0.5f
+                    )
+                    extended = true
+                }
+            }
+            merged += acc
+        }
+        return merged
+    }
+
+    private fun rgbDistance(c1: Int, c2: Int): Int {
+        val dr = kotlin.math.abs(Color.red(c1) - Color.red(c2))
+        val dg = kotlin.math.abs(Color.green(c1) - Color.green(c2))
+        val db = kotlin.math.abs(Color.blue(c1) - Color.blue(c2))
+        return max(dr, max(dg, db))
+    }
+
+    private fun isNoSpaceScript(text: String): Boolean {
+        return text.any { ch ->
+            ch.code in 0x4E00..0x9FFF || ch.code in 0x3040..0x30FF || ch.code in 0x0E00..0x0E7F
+        }
+    }
+
+    private fun containsJapaneseKana(text: String): Boolean =
+        text.any { it.code in 0x3040..0x30FF || it.code in 0x31F0..0x31FF }
+
+    private fun containsCjkIdeograph(text: String): Boolean =
+        text.any { it.code in 0x4E00..0x9FFF || it.code in 0x3400..0x4DBF }
+
+    private fun containsHangul(text: String): Boolean =
+        text.any { it.code in 0xAC00..0xD7AF || it.code in 0x1100..0x11FF }
+
+    private fun containsDevanagari(text: String): Boolean =
+        text.any { it.code in 0x0900..0x097F }
 
     private fun computeIoU(a: RectF, b: RectF): Float {
         val interL = max(a.left, b.left)

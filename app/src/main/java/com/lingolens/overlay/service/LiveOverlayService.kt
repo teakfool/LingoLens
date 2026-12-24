@@ -93,7 +93,7 @@ class LiveOverlayService : Service() {
     private lateinit var overlayContext: Context
     private lateinit var windowManager: WindowManager
     private lateinit var ocrEngine: ScreenOcrEngine
-    private val motionEstimator = FrameMotionEstimator(maxAnalysisDimension = 240)
+    private val motionEstimator = FrameMotionEstimator(maxAnalysisDimension = 180)
     private val trackManager = TextTrackManager(maxStaleOcrCycles = 2)
 
     private val ocrFlightMotionLock = Any()
@@ -124,10 +124,10 @@ class LiveOverlayService : Service() {
     private var screenHeight = 2400
 
     @Volatile
-    private var captureWidth = 540
+    private var captureWidth = 720
 
     @Volatile
-    private var captureHeight = 1200
+    private var captureHeight = 1600
 
     @Volatile
     private var screenDensityDpi = 420
@@ -165,6 +165,9 @@ class LiveOverlayService : Service() {
 
     @Volatile
     private var lastMotionSeenMs = 0L
+
+    @Volatile
+    private var recentMotionSpeedPxPerSec = 0f
 
     private var configCollectorJob: Job? = null
     private var screenReceiverRegistered = false
@@ -646,75 +649,98 @@ class LiveOverlayService : Service() {
                 lastScreenChangeMs = nowMs
             }
 
-            // Copy safely into our SINGLE reusable Bitmap (Adreno stride-safe, zero heap thrash)
-            val reusable = copyImageIntoReusableBitmap(image) ?: return
             val pureSingleApp = isUsingPureSingleAppMode(config)
 
-            // 1. Run high-precision sub-pixel optical flow when screen changed & fluid tracking is enabled
+            // 1. Run ZERO-COPY sub-pixel optical flow directly on Image.Plane ByteBuffer (<2 ms, NO Bitmap copy!)
             var sceneChanged = false
             var rawFrameDiff = fingerprintDiff / 255f
             if (config.fluidMotionTrackingEnabled && (screenVisiblyChanged || trackManager.activeCount() > 0)) {
-                val maskBoxes = if (pureSingleApp) {
-                    emptyList()
-                } else {
-                    buildList {
-                        addAll(trackManager.activeMaskBoxes())
-                        floatingWidget?.getOccupiedScreenRects()?.forEach { add(BoxF.fromRectF(it)) }
-                    }
-                }
-
-                val motion = motionEstimator.estimateFromBitmap(
-                    bitmap = reusable,
-                    screenWidth = screenWidth,
-                    screenHeight = screenHeight,
-                    maskedScreenRects = maskBoxes
-                )
-                rawFrameDiff = motion.rawFrameDiffScore
-                sceneChanged = motion.residualChangeScore >= profile.sceneChangeThreshold
-
-                val motionMag = hypot(motion.globalDxScreen, motion.globalDyScreen)
-                if (motion.hasReliableMotion && motionMag > 0.35f) {
-                    // Accumulate visual motion while async OCR is running so OCR boxes compensate forward!
-                    if (ocrInFlight.get()) {
-                        synchronized(ocrFlightMotionLock) {
-                            ocrFlightMotionDx += motion.globalDxScreen
-                            ocrFlightMotionDy += motion.globalDyScreen
+                val plane = image.planes.firstOrNull()
+                val buf = plane?.buffer
+                if (plane != null && buf != null) {
+                    val maskBoxes = if (pureSingleApp) {
+                        emptyList()
+                    } else {
+                        buildList {
+                            addAll(trackManager.activeMaskBoxes())
+                            floatingWidget?.getOccupiedScreenRects()?.forEach { add(BoxF.fromRectF(it)) }
                         }
                     }
 
-                    if (trackManager.activeCount() > 0) {
-                        val moved = trackManager.applyVisualMotion(
-                            motion = motion,
-                            screenWidth = screenWidth.toFloat(),
-                            screenHeight = screenHeight.toFloat(),
-                            dtSeconds = (elapsedSinceEval / 1000f).coerceIn(0.012f, 0.25f)
-                        )
-                        cumulativeScrollPx += motionMag
-                        lastMotionSeenMs = nowMs
-                        if (moved) {
-                            overlayView?.kickAnimationLoop()
+                    val motion = motionEstimator.estimateFromRgbaBuffer(
+                        buffer = buf,
+                        srcW = image.width,
+                        srcH = image.height,
+                        pixelStride = plane.pixelStride,
+                        rowStride = plane.rowStride,
+                        screenWidth = screenWidth,
+                        screenHeight = screenHeight,
+                        maskedScreenRects = maskBoxes
+                    )
+                    rawFrameDiff = motion.rawFrameDiffScore
+                    sceneChanged = motion.residualChangeScore >= profile.sceneChangeThreshold
+
+                    val dtSec = (elapsedSinceEval / 1000f).coerceIn(0.010f, 0.25f)
+                    val motionMag = hypot(motion.globalDxScreen, motion.globalDyScreen)
+                    if (motion.hasReliableMotion && motionMag > 0.35f) {
+                        val instSpeed = motionMag / dtSec
+                        recentMotionSpeedPxPerSec = recentMotionSpeedPxPerSec * 0.40f + instSpeed * 0.60f
+
+                        // Accumulate visual motion while async OCR is running so OCR boxes compensate forward!
+                        if (ocrInFlight.get()) {
+                            synchronized(ocrFlightMotionLock) {
+                                ocrFlightMotionDx += motion.globalDxScreen
+                                ocrFlightMotionDy += motion.globalDyScreen
+                            }
                         }
+
+                        if (trackManager.activeCount() > 0) {
+                            val moved = trackManager.applyVisualMotion(
+                                motion = motion,
+                                screenWidth = screenWidth.toFloat(),
+                                screenHeight = screenHeight.toFloat(),
+                                dtSeconds = dtSec
+                            )
+                            cumulativeScrollPx += motionMag
+                            lastMotionSeenMs = nowMs
+                            if (moved) {
+                                overlayView?.kickAnimationLoop()
+                            }
+                        }
+                    } else {
+                        recentMotionSpeedPxPerSec *= 0.30f
+                        if (recentMotionSpeedPxPerSec < 20f) recentMotionSpeedPxPerSec = 0f
                     }
                 }
             } else if (screenVisiblyChanged) {
                 sceneChanged = fingerprintDiff >= 8f
             }
 
-            // 2. Decide whether a fresh OCR pass is needed (NEVER loop endlessly on an empty static screen!)
+            // 2. Smart scroll-aware OCR trigger (NEVER blink overlays off mid-scroll in Full-Screen mode!)
             val elapsedSinceOcr = nowMs - lastOcrCompletedMs
+            val timeSinceMotionMs = nowMs - lastMotionSeenMs
+            val isActivelyScrolling = timeSinceMotionMs < 115L && recentMotionSpeedPxPerSec > 160f
+
             val firstScanNeeded = !hasCompletedStaticOcr && elapsedSinceOcr >= 220L
-            val scrollSettled = cumulativeScrollPx >= 42f && (nowMs - lastMotionSeenMs) >= 120L
-            val changedAndCadenceReady = (sceneChanged || rawFrameDiff >= 0.025f) &&
+            val scrollSettled = cumulativeScrollPx >= 36f && timeSinceMotionMs >= 115L
+            val continuousSingleAppScroll = pureSingleApp && cumulativeScrollPx >= 260f && elapsedSinceOcr >= profile.ocrIntervalMs
+            val changedAndCadenceReady = !isActivelyScrolling &&
+                (sceneChanged || rawFrameDiff >= 0.025f) &&
                 elapsedSinceOcr >= profile.ocrIntervalMs
 
-            val shouldRunOcr = forceOcrRequested || firstScanNeeded || scrollSettled || changedAndCadenceReady
+            val shouldRunOcr = forceOcrRequested || firstScanNeeded || scrollSettled || continuousSingleAppScroll || changedAndCadenceReady
 
             if (shouldRunOcr && !ocrInFlight.get()) {
+                // In Full-Screen Stealth mode, defer stealth hide while actively scrolling so pills never blink!
+                if (!pureSingleApp && trackManager.activeCount() > 0 && isActivelyScrolling && !forceOcrRequested) {
+                    return
+                }
+
                 forceOcrRequested = false
                 cumulativeScrollPx = 0f
 
                 if (pureSingleApp || trackManager.activeCount() == 0) {
-                    val snapshot = reusable.copy(Bitmap.Config.ARGB_8888, false)
+                    val snapshot = copyImageToOcrSnapshot(image)
                     if (snapshot != null) {
                         launchOcrPass(snapshot, config, nowMs, alreadyHoldingSlot = false)
                     }
@@ -804,14 +830,18 @@ class LiveOverlayService : Service() {
                         pair
                     }
 
+                    val reconcileNowMs = SystemClock.elapsedRealtime()
+                    val scrollingRightNow = (reconcileNowMs - lastMotionSeenMs) < 120L && recentMotionSpeedPxPerSec > 160f
+
                     val pendingJobs = trackManager.reconcileOcrFrame(
                         observations = observations,
-                        nowMs = SystemClock.elapsedRealtime(),
+                        nowMs = reconcileNowMs,
                         screenWidth = screenWidth.toFloat(),
                         screenHeight = screenHeight.toFloat(),
                         enableSelfFeedbackFilter = !isUsingPureSingleAppMode(config),
                         motionCompDx = compDx,
-                        motionCompDy = compDy
+                        motionCompDy = compDy,
+                        isActivelyScrolling = scrollingRightNow
                     )
 
                     overlayView?.kickAnimationLoop()
@@ -1147,7 +1177,7 @@ class LiveOverlayService : Service() {
     companion object {
         private const val TAG = "LiveOverlayService"
         private const val NOTIFICATION_ID = 7041
-        private const val MAX_CAPTURE_SHORT_EDGE = 540
+        private const val MAX_CAPTURE_SHORT_EDGE = 720
         private const val FINGERPRINT_SAMPLES = 64
         private const val FINGERPRINT_CHANGE_THRESHOLD = 2.4f
         private const val IDLE_THRESHOLD_MS = 1200L

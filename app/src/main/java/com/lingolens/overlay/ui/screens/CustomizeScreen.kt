@@ -35,7 +35,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.lingolens.overlay.model.BubbleSizeMode
 import com.lingolens.overlay.model.CaptureStrategy
+import com.lingolens.overlay.model.ClutterFilterMode
 import com.lingolens.overlay.model.OverlayConfig
 import com.lingolens.overlay.model.OverlayFontFamily
 import com.lingolens.overlay.model.OverlayFontWeight
@@ -61,13 +63,76 @@ fun CustomizeScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(
-            text = "Overlay, Fonts & Tracking",
+            text = "Overlay, Bubbles & Tracking",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold
         )
 
-        // Live preview updates immediately as fonts, outlines, colors & opacity change
+        // Live preview updates immediately as bubble fit, fonts, outlines, colors & opacity change
         OverlayStylePreviewCard(config = config)
+
+        // 0. Bubble Sizing & Tight Game UI (Anti-Overlap)
+        SectionCard(title = "Bubble Sizing & Tight Game UI (No Overlap)") {
+            BubbleSizeMode.entries.forEach { mode ->
+                val selected = config.bubbleSizeMode == mode
+                Card(
+                    onClick = { onUpdateConfig { it.copy(bubbleSizeMode = mode) } },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                    ),
+                    border = BorderStroke(
+                        width = if (selected) 1.5.dp else 1.dp,
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+                    )
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = mode.displayName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = mode.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            SliderRow(
+                label = "Adjustable Bubble Size",
+                valueText = "${(config.bubbleWidthScale * 100).roundToInt()}%",
+                value = config.bubbleWidthScale.coerceIn(0.70f, 1.35f),
+                range = 0.70f..1.35f,
+                onChange = { v -> onUpdateConfig { it.copy(bubbleWidthScale = v) } }
+            )
+
+            Text(
+                text = "Clutter & Fine-Print Filter (Hides Tiny Game Legal/ICP Footnotes)",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ClutterFilterMode.entries.forEach { filter ->
+                    FilterChip(
+                        selected = config.clutterFilter == filter,
+                        onClick = { onUpdateConfig { it.copy(clutterFilter = filter) } },
+                        label = { Text(filter.displayName) }
+                    )
+                }
+            }
+
+            ToggleRow(
+                title = "Tighter UI Translations",
+                subtitle = "Cleans stray quotes, collapses repeated echoes, and trims verbose words inside compact buttons",
+                checked = config.conciseUiMode,
+                onCheckedChange = { checked -> onUpdateConfig { it.copy(conciseUiMode = checked) } }
+            )
+        }
 
         // 1. Font & Anti-Bleed Typography Customization
         SectionCard(title = "Font & Readability Customization") {
@@ -212,8 +277,8 @@ fun CustomizeScreen(
             SliderRow(
                 label = "Cover Padding (Hides Foreign Dots & Accents)",
                 valueText = "${config.pillPaddingDp.roundToInt()} dp",
-                value = config.pillPaddingDp.coerceIn(2f, 12f),
-                range = 2f..12f,
+                value = config.pillPaddingDp.coerceIn(1.5f, 10f),
+                range = 1.5f..10f,
                 onChange = { v -> onUpdateConfig { it.copy(pillPaddingDp = v) } }
             )
 
@@ -236,8 +301,8 @@ fun CustomizeScreen(
         // 3. Fluid Tracking Engine
         SectionCard(title = "Fluid Text Tracking Engine") {
             ToggleRow(
-                title = "Sub-Pixel Fluid Motion Tracking",
-                subtitle = "Active ~30–38 Hz sub-pixel optical flow + 120 Hz velocity prediction with async OCR latency compensation",
+                title = "60Hz Zero-Copy Fluid Scroll Tracking",
+                subtitle = "Direct-buffer 1D-projection + sub-pixel optical flow with non-overshooting 120 Hz interpolation",
                 checked = config.fluidMotionTrackingEnabled,
                 onCheckedChange = { checked -> onUpdateConfig { it.copy(fluidMotionTrackingEnabled = checked) } }
             )

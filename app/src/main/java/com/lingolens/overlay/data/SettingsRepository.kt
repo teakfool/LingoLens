@@ -8,7 +8,9 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.lingolens.overlay.model.BubbleSizeMode
 import com.lingolens.overlay.model.CaptureStrategy
+import com.lingolens.overlay.model.ClutterFilterMode
 import com.lingolens.overlay.model.LanguageCatalog
 import com.lingolens.overlay.model.NormalizedRegion
 import com.lingolens.overlay.model.OcrScript
@@ -47,6 +49,10 @@ class SettingsRepository(private val context: Context) {
         val TEXT_COLOR = stringPreferencesKey("text_color")
         val OUTLINE_STYLE = stringPreferencesKey("outline_style")
         val TEXT_SCALE = floatPreferencesKey("text_scale")
+        val BUBBLE_SIZE_MODE = stringPreferencesKey("bubble_size_mode")
+        val BUBBLE_WIDTH_SCALE = floatPreferencesKey("bubble_width_scale")
+        val CLUTTER_FILTER = stringPreferencesKey("clutter_filter")
+        val CONCISE_UI_MODE = booleanPreferencesKey("concise_ui_mode")
         val PILL_PADDING = floatPreferencesKey("pill_padding")
         val CORNER_RADIUS = floatPreferencesKey("corner_radius")
         val GRANULARITY = stringPreferencesKey("granularity")
@@ -77,8 +83,12 @@ class SettingsRepository(private val context: Context) {
                 textColor = parseEnum(prefs[Keys.TEXT_COLOR], OverlayTextColor.AUTO_CONTRAST),
                 outlineStyle = parseEnum(prefs[Keys.OUTLINE_STYLE], TextOutlineStyle.CRISP),
                 textScale = (prefs[Keys.TEXT_SCALE] ?: 1.0f).coerceIn(0.75f, 1.45f),
-                pillPaddingDp = (prefs[Keys.PILL_PADDING] ?: 5.5f).coerceIn(2f, 12f),
-                cornerRadiusDp = (prefs[Keys.CORNER_RADIUS] ?: 7f).coerceIn(2f, 16f),
+                bubbleSizeMode = parseEnum(prefs[Keys.BUBBLE_SIZE_MODE], BubbleSizeMode.COMPACT_TIGHT),
+                bubbleWidthScale = (prefs[Keys.BUBBLE_WIDTH_SCALE] ?: 1.0f).coerceIn(0.70f, 1.35f),
+                clutterFilter = parseEnum(prefs[Keys.CLUTTER_FILTER], ClutterFilterMode.SHOW_ALL),
+                conciseUiMode = prefs[Keys.CONCISE_UI_MODE] ?: true,
+                pillPaddingDp = (prefs[Keys.PILL_PADDING] ?: 4.5f).coerceIn(1.5f, 10f),
+                cornerRadiusDp = (prefs[Keys.CORNER_RADIUS] ?: 6f).coerceIn(2f, 16f),
                 granularity = parseEnum(prefs[Keys.GRANULARITY], TextGranularity.LINE),
                 trackingProfile = parseEnum(prefs[Keys.TRACKING_PROFILE], TrackingProfile.BALANCED),
                 captureStrategy = parseEnum(prefs[Keys.CAPTURE_STRATEGY], CaptureStrategy.AUTO_SMART),
@@ -114,7 +124,11 @@ class SettingsRepository(private val context: Context) {
                 prefs[Keys.TEXT_COLOR] = next.textColor.name
                 prefs[Keys.OUTLINE_STYLE] = next.outlineStyle.name
                 prefs[Keys.TEXT_SCALE] = next.textScale.coerceIn(0.75f, 1.45f)
-                prefs[Keys.PILL_PADDING] = next.pillPaddingDp.coerceIn(2f, 12f)
+                prefs[Keys.BUBBLE_SIZE_MODE] = next.bubbleSizeMode.name
+                prefs[Keys.BUBBLE_WIDTH_SCALE] = next.bubbleWidthScale.coerceIn(0.70f, 1.35f)
+                prefs[Keys.CLUTTER_FILTER] = next.clutterFilter.name
+                prefs[Keys.CONCISE_UI_MODE] = next.conciseUiMode
+                prefs[Keys.PILL_PADDING] = next.pillPaddingDp.coerceIn(1.5f, 10f)
                 prefs[Keys.CORNER_RADIUS] = next.cornerRadiusDp.coerceIn(2f, 16f)
                 prefs[Keys.GRANULARITY] = next.granularity.name
                 prefs[Keys.TRACKING_PROFILE] = next.trackingProfile.name

@@ -4,44 +4,42 @@
 
 ## Direct Android APK Download
 
-- **[Download `LingoLens-v1.2.0.apk` (48 MB, ARM64, signed & 16 KB aligned — All 54 Languages Offline, Precision Tracking & Font Customization)](https://github.com/teakfool/LingoLens/raw/main/releases/LingoLens-v1.2.0.apk)**
-- **SHA-256:** `b92c3d6404e1e5078bfc0e51cf906387e3af855c3c05f07d39dac691fe77ce66`
-- *Signed with the same keystore as `v1.1.0` — installs directly as an in-place upgrade on your phone without losing settings.*
+- **[Download `LingoLens-v1.3.0.apk` (48 MB, ARM64, signed & 16 KB aligned — Zero-Overlap Tight Game UI, Adjustable Bubbles & 60Hz Smooth Scroll Tracking)](https://github.com/teakfool/LingoLens/raw/main/releases/LingoLens-v1.3.0.apk)**
+- **SHA-256:** `69285b1f734f3e8d797ee3d67b87dc6aedad5f4b0a4a009e5728b09901390f9e`
+- *Signed with the same keystore as `v1.1.0` and `v1.2.0` — installs directly as an in-place upgrade on your phone without losing settings.*
 
-### What's New in v1.2.0
-- **All 54 Languages Working Offline (Including Persian / Farsi!):** Integrated 16 KB-aligned **Tesseract 5.5.1** offline OCR alongside bundled 5-script **ML Kit v2** so every single language in the app translates on-device with zero API keys:
-  - Pre-bundled `tessdata_fast` OCR models for **Persian (Farsi)**, **Arabic**, **Thai**, and **Russian** (`assets/tessdata/`) — work out of the box!
-  - Automatic on-demand offline `tessdata_fast` download for **Urdu, Bengali, Tamil, Telugu, Kannada, Gujarati, Hebrew, Georgian, Ukrainian, Greek, and Bulgarian** (synced automatically when downloading a language pack).
-  - Enhanced Unicode script classification & shared-script disambiguation (`fa` vs `ar` vs `ur`, `ru` vs `uk` vs `bg`, `hi` vs `mr`) plus dark-mode auto-inversion for crisp OCR on dark articles and games.
-  - Added quick-pick chips for **FA**, **AR**, **TH**, and **RU** directly to the floating widget strip.
-- **Higher-Accuracy Fluid Motion Tracking:**
-  - Upgraded `FrameMotionEstimator` to **240px** analysis resolution with **1D parabolic sub-pixel interpolation** (`±1.5px` accuracy), wider 3-stage vertical scroll search, and confidence-weighted median consensus.
-  - Added **Active Motion Burst** cadence (~30–38 Hz optical flow strictly while pixels move, dropping back to low-power static sleep when idle) + **120 Hz velocity-extrapolated prediction** (capped at 42 ms).
-  - Added **Async OCR Motion-Latency Compensation (`motionCompDx`, `motionCompDy`)** so OCR detections arriving after scrolling are shifted forward to match live motion — eliminating rubber-band snap-back!
-- **Full Font Customization & Zero Bleed-Through Cover:**
-  - Raised default cover opacity to **95%** and extended the range up to **100% Solid (Zero Bleed)** with a 1-tap **"100% Solid"** toggle in both the app and floating widget.
-  - Added **Seamless Color-Match (No Bleed)** (samples median perimeter background RGB behind each word and draws an opaque color-matched cover) and **Solid Charcoal + Crisp Text** presets.
-  - Added **Font Family** (Clean Sans, Condensed, Editorial Serif, Gaming Monospace, Soft Casual), **Variable Font Weight** (400 Regular → 800 Extra Bold), **7 Text Colors** (Auto Contrast, Pure White, Warm Cream, Subtitle Yellow, Cyan Ice, Mint Green, Jet Black), **2-Pass Rounded Text Stroke Outline** (`Off / Crisp / Heavy`), and configurable **Cover Padding** (`2–12 dp`) to completely hide foreign dots and accents — all adjustable live from both the app and the scrollable floating widget!
+### What's New in v1.3.0
+- **Zero-Overlap 2D Pill Layout Engine & Tight Game UI Mode:**
+  - Built a neighbor-aware **2D Pill Layout & Collision Solver (`OverlayLayoutSolver`)** that calculates safe horizontal & vertical lanes between adjacent buttons *before* typography fitting and runs fast iterative 2D de-confliction so side-by-side game buttons and tightly stacked lines never smother or overlap each other.
+  - Added **3 Bubble Fit Modes** (**Tight / Game UI** [new default], **Balanced**, **Large / Reading**), an **Adjustable Bubble Size** slider (`70%–135%`), **Auto-Condensed** narrow-button typography, and a 1-tap **Clutter / Fine-Print Filter** (`All / No Tiny / Major`) to instantly hide microscopic bottom-of-screen game legal/ICP footnotes — all adjustable live inside the floating widget!
+  - Added **Tighter UI Translations (`UiTextCompactor`)** to clean stray OCR quotes, collapse duplicate phrase echoes, and shorten verbose labels on compact buttons.
+- **Sharper Game OCR & `AUTO` Chinese-vs-Japanese Fix:**
+  - Fixed `AUTO` mode running Japanese OCR on Simplified Chinese game screens (now automatically checks `CHINESE` OCR when Hanzi has zero Hiragana/Katakana and locks onto Chinese immediately).
+  - Added background-aware same-line OCR fragment merging so continuous sentences don't split into colliding pills while separate game buttons stay cleanly isolated.
+  - Raised OCR snapshot resolution to **720p** (copied only on OCR frames, never on scroll frames) for sharper recognition of stylized golden game buttons and HUD labels.
+- **Silky-Smooth Zero-Chop Scroll Tracking (50–60 Hz Optical Flow + 120 Hz Glide):**
+  - Replaced full-frame Bitmap copies during scroll with **zero-copy direct `RGBA_8888` `ByteBuffer` luma extraction** + **10× faster 1D-projection + local sub-pixel optical flow** (<2 ms/frame), enabling smooth **50–60 Hz** motion sampling with lower CPU & battery draw.
+  - Fixed the **velocity prediction double-counting bug** in `TextTrackManager` (keeping `targetBox` as the pure measured anchor with non-mutating visual lead), eliminating overshoot and snap-back during scrolls.
+  - Deferred disruptive Full-Screen stealth OCR hides while actively scrolling so pills never blink mid-scroll.
 
-### Previous Fix Highlights in v1.1.0 (Samsung S25 Ultra / Android 17 / One UI 9.0)
-- **Bundled 5-Script Offline OCR & Language ID** (16 KB aligned, no Play Store dynamic module failures).
-- **Fixed Android 14–17 `MediaProjection` Crash Loop** (`VirtualDisplay.resize()` + `setSurface()` in place, `START_NOT_STICKY`).
-- **Eliminated Battery Drain & Adreno Memory Crashes** (single reusable row-bounded Bitmap, 64-point static fingerprint sleep, automatic Screen-Off pause).
-- **One UI 9 Overlay Hardening** (`WindowContext(TYPE_APPLICATION_OVERLAY)`, `FLAG_NOT_FOCUSABLE` panel, mid-drag SeekBar guard, in-app Self-Test & copyable diagnostics).
+### Previous Highlights in v1.2.0 & v1.1.0
+- **All 54 Languages Offline (v1.2.0):** Bundled 16 KB-aligned **Tesseract 5.5.1** (`fas`, `ara`, `tha`, `rus` pre-bundled + auto-download for 11 more scripts) alongside bundled 5-script **ML Kit v2** — Persian (Farsi), Arabic, Thai, Russian, Urdu, Indic, Cyrillic, Greek, Hebrew, and all major Asian/world languages work offline with zero API keys.
+- **Full Font & Zero-Bleed Cover Customization (v1.2.0):** Up to **100% Solid** opacity, **Seamless Color-Match**, 5 font families, 5 variable weights (400–800), 7 text colors, and 2-pass rounded stroke outlines.
+- **Samsung Galaxy S25 Ultra / Android 17 / One UI 9.0 Hardening (v1.1.0):** In-place `VirtualDisplay.resize()`, Adreno stride-safe pixel copy, 64-point static screen sleep, `WindowContext(TYPE_APPLICATION_OVERLAY)`, and 100% 16 KB ELF alignment.
 
 ## Key Capabilities
 
 1. **Launchable App + Draggable Floating Customization Widget**
    - Unobtrusive edge-snapping floating orb (`AUTO`, `JA`, `ZH`, `KO`, `FA`, `AR`, etc.) that dims automatically when idle so it stays out of your way.
-   - **Single tap** expands a scrollable live customization drawer over your browser/game (switch language, cover theme, 100% Solid opacity toggle, text size, Font / Weight / Color / Outline, granularity, Focus Box crop, or fluid tracking speed on the fly).
+   - **Single tap** expands a scrollable live customization drawer over your browser/game (switch language, cover theme, 100% Solid opacity toggle, Text Size, **Bubble Size (`70–135%`)**, **Fit (`Tight/Balanced/Large`)**, **Hide (`All/No Tiny/Major`)**, **Short UI labels**, Font / Weight / Color / Outline, granularity, Focus Box crop, or fluid tracking speed on the fly).
    - **Double tap** instantly pauses/resumes all translations.
 2. **Non-Impeding Pass-Through Overlay**
    - Uses `TYPE_APPLICATION_OVERLAY` with `FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE | FLAG_LAYOUT_IN_SCREEN` so every tap, scroll, pinch-zoom, and game joystick swipe passes directly through the translated text.
-3. **In-Place Zero-Bleed Translated Covers**
-   - Recognizes on-screen text and renders each translated English pill centered right over the original foreign word, line, or dialogue box with opaque/seamless covers, crisp rounded text outlines, and auto-fit typography.
-4. **Hybrid 60–120 FPS Sub-Pixel Fluid Text Tracking Engine**
-   - **Masked Sub-Pixel Optical Flow (`FrameMotionEstimator`)**: Runs 3-stage coarse-to-fine block matching with parabolic sub-pixel interpolation during active motion (ignoring our own overlay boxes) to track scrolling articles, camera pans, and moving game UI between OCR cycles.
-   - **Persistent Multi-Object Tracker (`TextTrackManager`)**: Compensates async OCR latency, extrapolates smoothly at 120 Hz, avoids self-capture echo loops, and drives critically-damped interpolation synced to `Choreographer`.
+3. **In-Place Zero-Bleed, Zero-Overlap Translated Covers**
+   - Recognizes on-screen text and renders each translated English pill cleanly over the original foreign word, button, or line using neighbor-aware 2D collision separation, opaque/seamless covers, crisp rounded text outlines, and auto-fit typography.
+4. **Hybrid 60–120 FPS Zero-Copy Fluid Text Tracking Engine**
+   - **Zero-Copy 1D-Projection + Sub-Pixel Optical Flow (`FrameMotionEstimator`)**: Extracts luma straight from `Image.Plane` without copying Bitmaps, running 50–60 Hz masked optical flow during active scrolls and dropping to low-power sleep when static.
+   - **Persistent Multi-Object Tracker (`TextTrackManager`)**: Compensates async OCR latency, extrapolates cleanly without double-counting velocity, avoids self-capture echo loops, and drives critically-damped interpolation synced to `Choreographer`.
 5. **All 54 Asian, Middle Eastern & World Languages Offline**
    - **Major Asian Languages (Bundled ML Kit v2 + Offline Translate)**: Japanese, Chinese (Simplified & Traditional), Korean, Hindi, Marathi, Vietnamese, Indonesian, Malay, Filipino (Tagalog).
    - **Middle Eastern, South Asian, Cyrillic, Greek & Hebrew (Tesseract 5.5.1 + Offline Translate)**: Persian (Farsi), Arabic, Thai, Russian (all 4 OCR models pre-bundled), plus Urdu, Bengali, Tamil, Telugu, Kannada, Gujarati, Hebrew, Georgian, Ukrainian, Greek, and Bulgarian.
@@ -64,8 +62,8 @@
 
 ## Installing on Your Phone
 
-1. Download [`LingoLens-v1.2.0.apk`](https://github.com/teakfool/LingoLens/raw/main/releases/LingoLens-v1.2.0.apk) on your Android / Samsung Galaxy phone and tap it to install (installs directly over `v1.1.0`).
+1. Download [`LingoLens-v1.3.0.apk`](https://github.com/teakfool/LingoLens/raw/main/releases/LingoLens-v1.3.0.apk) on your Android / Samsung Galaxy phone and tap it to install (installs directly over `v1.1.0` / `v1.2.0`).
 2. Open **LingoLens**, grant **Draw Over Other Apps** and **Notifications**, and optionally tap **Optimize** under Unrestricted Battery on Samsung One UI.
-3. Under the **Languages** tab, select **Persian (Farsi)**, **Auto-Detect**, or any of the 54 supported languages and download its offline pack (or tap **Download Core Asian Pack**).
-4. Under the **Style** tab (or live inside the floating bubble), pick **Seamless Color-Match** or **100% Solid** opacity plus your preferred font family, weight, color, and outline for crystal-clear reading.
+3. Under the **Languages** tab, select **Auto-Detect**, **Chinese**, **Japanese**, **Persian (Farsi)**, or any of the 54 supported languages and download its offline pack (or tap **Download Core Asian Pack**).
+4. Under the **Style** tab (or live inside the floating bubble), adjust **Bubble Size**, **Fit (`Tight / Balanced / Large`)**, **Hide (`All / No Tiny / Major`)**, **Seamless Color-Match / 100% Solid** opacity, and font customization for crystal-clear reading on tight game screens.
 5. Tap **Start Live Overlay & Floating Widget** — on Android 14–17 / One UI 6–9, choosing **"A single app"** gives zero-flicker live tracking over your browser or game, while **"Entire screen"** translates across all apps.

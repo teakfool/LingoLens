@@ -9,15 +9,18 @@ import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Choreographer
 import android.view.View
+import com.lingolens.overlay.model.BubbleSizeMode
 import com.lingolens.overlay.model.OverlayConfig
 import com.lingolens.overlay.model.OverlayFontFamily
 import com.lingolens.overlay.model.OverlayFontWeight
 import com.lingolens.overlay.model.OverlayThemePreset
 import com.lingolens.overlay.model.TextOutlineStyle
 import com.lingolens.overlay.model.TrackedOverlay
+import com.lingolens.overlay.tracking.BoxF
 import com.lingolens.overlay.tracking.TextTrackManager
 import kotlin.math.ceil
 import kotlin.math.max
@@ -26,9 +29,16 @@ import kotlin.math.roundToInt
 
 /**
  * 100% touch pass-through overlay canvas synced to the display refresh rate (60Hz / 120Hz)
- * via [Choreographer]. Renders translated English text directly on top of the tracked
- * foreign words/lines using opaque/frosted covers, Seamless Color-Match, variable typography,
- * and crisp two-pass stroke outlines so underlying foreign text never bleeds through.
+ * via [Choreographer].
+ *
+ * v1.3.0 zero-overlap dense-UI rendering pipeline:
+ * 1. Filters optional microscopic footnotes via [OverlayConfig.clutterFilter].
+ * 2. Computes each box's safe horizontal & vertical lane via [OverlayLayoutSolver.computeAvailableLanes]
+ *    so side-by-side game buttons never expand into each other.
+ * 3. Shrinks/auto-condenses text cleanly to fit inside its lane + [BubbleSizeMode] + [OverlayConfig.bubbleWidthScale],
+ *    cleaning OCR artifacts via [UiTextCompactor].
+ * 4. Runs iterative 2D de-overlap relaxation ([OverlayLayoutSolver.resolvePillCollisions]) so no two
+ *    rendered pills ever draw on top of each other.
  */
 class TranslationOverlayView(
     context: Context,
@@ -73,6 +83,9 @@ class TranslationOverlayView(
     private var cachedFontFamily: OverlayFontFamily? = null
     private var cachedFontWeight: OverlayFontWeight? = null
     private var cachedTypeface: Typeface = Typeface.create(Typeface.SANS_SERIF, 600, false)
+    private var cachedCondensedWeight: OverlayFontWeight? = null
+    private var cachedCondensedTypeface: Typeface =
+        Typeface.create(Typeface.create("sans-serif-condensed", Typeface.NORMAL), 600, false)
 
     private val pillRect = RectF()
 
@@ -168,27 +181,82 @@ class TranslationOverlayView(
             drawFocusBrackets(canvas, currentConfig.focusRegion.toScreenRect(width, height))
         }
 
-        val items = trackManager.snapshotRenderables()
+        val allItems = trackManager.snapshotRenderables()
+        if (allItems.isEmpty()) return
+
+        // Instant fine-print clutter filter (hides microscopic legal/ICP footnotes when enabled)
+        val minBoxHeightPx = currentConfig.clutterFilter.minBoxHeightDp * density
+        val items = if (minBoxHeightPx > 0.5f) {
+            allItems.filter { it.displayRect.height() >= minBoxHeightPx }
+        } else {
+            allItems
+        }
         if (items.isEmpty()) return
 
-        val resolvedTypeface = resolveTypeface(currentConfig.fontFamily, currentConfig.fontWeight)
-        textPaint.typeface = resolvedTypeface
-        strokeTextPaint.typeface = resolvedTypeface
+        val baseTypeface = resolveTypeface(currentConfig.fontFamily, currentConfig.fontWeight)
+        val condensedTypeface = resolveCondensedTypeface(currentConfig.fontWeight)
 
-        val cornerRadiusPx = currentConfig.cornerRadiusDp * density
-        val padH = currentConfig.pillPaddingDp.coerceIn(2f, 12f) * density
-        val padV = max(3f * density, currentConfig.pillPaddingDp.coerceIn(2f, 12f) * 0.68f * density)
+        val bubbleMode = currentConfig.bubbleSizeMode
+        val bubbleScale = currentConfig.bubbleWidthScale.coerceIn(0.70f, 1.35f)
+        val cornerRadiusPx = (currentConfig.cornerRadiusDp * bubbleMode.padScale.coerceAtLeast(0.75f)) * density
+        val rawPad = currentConfig.pillPaddingDp.coerceIn(1.5f, 10f) * bubbleMode.padScale
+        val padH = (rawPad * density).coerceAtLeast(2.2f * density)
+        val padV = (rawPad * 0.62f * density).coerceAtLeast(1.8f * density)
+        val gutterPx = 3.0f * density
+        val screenMarginPx = 4.0f * density
 
-        for (item in items) {
-            drawTranslatedPill(
-                canvas = canvas,
-                item = item,
+        // Pass 1: Compute neighbor-aware safe horizontal/vertical lanes for every pill
+        val anchors = items.map { BoxF.fromRectF(it.displayRect) }
+        val lanes = OverlayLayoutSolver.computeAvailableLanes(
+            anchors = anchors,
+            canvasWidth = canvasW,
+            canvasHeight = canvasH,
+            gutterPx = gutterPx,
+            marginPx = screenMarginPx
+        )
+
+        // Pass 2: Lay out each pill tightly inside its safe lane + bubble sizing preferences
+        val prepared = ArrayList<PreparedPill>(items.size)
+        val pillBoxes = ArrayList<BoxF>(items.size)
+
+        for (i in items.indices) {
+            val pill = preparePill(
+                item = items[i],
+                lane = lanes[i],
                 cfg = currentConfig,
+                baseTypeface = baseTypeface,
+                condensedTypeface = condensedTypeface,
+                bubbleMode = bubbleMode,
+                bubbleScale = bubbleScale,
                 canvasW = canvasW,
                 canvasH = canvasH,
-                cornerRadiusPx = cornerRadiusPx,
                 padH = padH,
-                padV = padV
+                padV = padV,
+                marginPx = screenMarginPx
+            ) ?: continue
+            prepared += pill
+            pillBoxes += pill.initialBox
+        }
+
+        if (prepared.isEmpty()) return
+
+        // Pass 3: Resolve any residual 2D overlaps so NO two pills ever cover each other!
+        OverlayLayoutSolver.resolvePillCollisions(
+            rects = pillBoxes,
+            canvasWidth = canvasW,
+            canvasHeight = canvasH,
+            gutterPx = gutterPx,
+            marginPx = screenMarginPx
+        )
+
+        // Pass 4: Render every de-conflicted pill cleanly
+        for (i in prepared.indices) {
+            drawPreparedPill(
+                canvas = canvas,
+                pill = prepared[i],
+                finalBox = pillBoxes[i],
+                cfg = currentConfig,
+                cornerRadiusPx = cornerRadiusPx
             )
         }
     }
@@ -211,29 +279,99 @@ class TranslationOverlayView(
         return created
     }
 
-    private fun drawTranslatedPill(
-        canvas: Canvas,
+    private fun resolveCondensedTypeface(weight: OverlayFontWeight): Typeface {
+        if (cachedCondensedWeight == weight) {
+            return cachedCondensedTypeface
+        }
+        val created = Typeface.create(
+            Typeface.create("sans-serif-condensed", Typeface.NORMAL),
+            weight.weightValue,
+            false
+        )
+        cachedCondensedWeight = weight
+        cachedCondensedTypeface = created
+        return created
+    }
+
+    private data class PreparedPill(
+        val displayText: String,
+        val initialBox: BoxF,
+        val fillLayout: StaticLayout,
+        val textSizePx: Float,
+        val typeface: Typeface,
+        val resolvedTextColor: Int,
+        val strokePx: Float,
+        val maxLines: Int,
+        val palette: PillPalette,
+        val masterAlpha: Float
+    )
+
+    private fun preparePill(
         item: TrackedOverlay,
+        lane: OverlayLayoutSolver.AvailableLane,
         cfg: OverlayConfig,
+        baseTypeface: Typeface,
+        condensedTypeface: Typeface,
+        bubbleMode: BubbleSizeMode,
+        bubbleScale: Float,
         canvasW: Float,
         canvasH: Float,
-        cornerRadiusPx: Float,
         padH: Float,
-        padV: Float
-    ) {
+        padV: Float,
+        marginPx: Float
+    ): PreparedPill? {
         val box = item.displayRect
-        val rawW = max(20f * density, box.width())
-        val rawH = max(14f * density, box.height())
+        val rawW = max(18f * density, box.width())
+        val rawH = max(12f * density, box.height())
 
-        // Allow moderate horizontal expansion when English is longer than compact CJK/Persian glyphs,
-        // while staying centered directly over the source text box.
-        val minPillW = rawW + padH * 2f
-        val maxPillW = min(canvasW - 12f * density, max(minPillW * 1.48f, rawW + 84f * density))
-        val targetTextAreaW = max(16f * density, minPillW - padH * 2f)
+        val isCrowded = lane.hasLeftNeighbor || lane.hasRightNeighbor || lane.hasVerticalNeighbor
+        val isTightBox = bubbleMode == BubbleSizeMode.COMPACT_TIGHT || isCrowded || rawW < 110f * density
+
+        val displayText = UiTextCompactor.formatForPill(
+            translatedText = item.translatedText,
+            isTightBox = isTightBox,
+            conciseEnabled = cfg.conciseUiMode
+        )
+        if (displayText.isEmpty()) return null
+
+        // Auto-condense sans-serif in tight/crowded game buttons so significantly more words fit cleanly!
+        val chosenTypeface = if (cfg.fontFamily == OverlayFontFamily.SANS_CLEAN &&
+            (bubbleMode == BubbleSizeMode.COMPACT_TIGHT || (isCrowded && displayText.length > 10))
+        ) {
+            condensedTypeface
+        } else {
+            baseTypeface
+        }
+        textPaint.typeface = chosenTypeface
+
+        // Compute horizontal width budget strictly respecting BOTH BubbleSizeMode AND adjacent buttons!
+        val baseDesiredMaxW = max(
+            rawW * bubbleMode.maxWidthExpansionRatio,
+            rawW + bubbleMode.maxExtraWidthDp * density
+        ) * bubbleScale
+        val laneWidthLimit = if (lane.hasLeftNeighbor || lane.hasRightNeighbor) {
+            max(rawW + padH * 1.2f, lane.width)
+        } else {
+            canvasW - marginPx * 2f
+        }
+        val maxPillW = min(
+            canvasW - marginPx * 2f,
+            min(baseDesiredMaxW + padH * 2f, laneWidthLimit)
+        ).coerceAtLeast(min(rawW + padH * 1.5f, canvasW - marginPx * 2f))
+
+        // Compute vertical height budget respecting vertical neighbors so stacked footnotes never pile up!
+        val neighborHeightCap = if (lane.hasVerticalNeighbor) {
+            max(rawH * 1.18f, lane.height)
+        } else {
+            max(rawH * 1.75f, spToPx(16f) * bubbleMode.maxLinesCompact)
+        }
+        val maxAllowedTextH = max(
+            spToPx(bubbleMode.minFontSp) * 1.25f,
+            (neighborHeightCap - padV * 2f) * bubbleScale.coerceIn(0.85f, 1.25f)
+        )
 
         val palette = resolvePalette(cfg, item.backgroundLuminance, item.backgroundColorRgb)
         val masterAlpha = item.alpha.coerceIn(0f, 1f)
-
         val resolvedTextColor = cfg.textColor.argb ?: palette.autoTextColor
         val effectiveOutline = if (cfg.themePreset == OverlayThemePreset.MINIMAL_SUBTITLE &&
             cfg.outlineStyle == TextOutlineStyle.NONE
@@ -243,91 +381,134 @@ class TranslationOverlayView(
             cfg.outlineStyle
         }
         val strokePx = effectiveOutline.strokeDp * density
+        val strokeExtraW = if (strokePx > 0f) ceil(strokePx).toInt() else 0
 
-        textPaint.color = resolvedTextColor
-        textPaint.alpha = (255 * masterAlpha).roundToInt().coerceIn(0, 255)
+        val textAreaMaxW = max(14f * density, maxPillW - padH * 2f - strokeExtraW)
+        val preferredTextW = min(textAreaMaxW, max(14f * density, rawW))
 
-        if (strokePx <= 0f && palette.useSoftShadow) {
-            val shadowColor = if (colorLuminance(resolvedTextColor) >= 0.42f) {
-                Color.argb((175 * masterAlpha).roundToInt(), 0, 0, 0)
+        val maxLines = when {
+            lane.hasVerticalNeighbor && rawH < 20f * density -> min(2, bubbleMode.maxLinesCompact)
+            else -> bubbleMode.maxLinesCompact
+        }
+
+        val fitted = fitTextLayout(
+            text = displayText,
+            preferredWidth = preferredTextW,
+            maxWidth = textAreaMaxW,
+            boxHeight = rawH,
+            maxAllowedHeight = maxAllowedTextH,
+            minFontSp = bubbleMode.minFontSp,
+            textScale = cfg.textScale * bubbleScale.coerceIn(0.82f, 1.18f),
+            extraLayoutPadPx = strokeExtraW,
+            maxLines = maxLines
+        )
+
+        val actualTextW = fitted.actualWidth + strokeExtraW
+        val actualTextH = fitted.layout.height.toFloat() + strokeExtraW * 0.35f
+
+        val minCoverW = min(maxPillW, rawW + padH * 1.4f)
+        val pillW = max(minCoverW, actualTextW + padH * 2f)
+            .coerceAtMost(maxPillW)
+            .coerceAtMost(canvasW - marginPx * 2f)
+        val pillH = max(rawH + padV * 1.1f, actualTextH + padV * 2f)
+            .coerceAtMost(max(rawH + padV * 1.4f, neighborHeightCap + 6f * density))
+
+        // Center horizontally inside the safe neighbor lane so side-by-side buttons stay cleanly separated
+        val laneMinLeft = if (lane.hasLeftNeighbor) max(marginPx, lane.left) else marginPx
+        val laneMaxRight = if (lane.hasRightNeighbor) min(canvasW - marginPx, lane.right) else canvasW - marginPx
+        val clampedMaxLeft = max(laneMinLeft, laneMaxRight - pillW)
+        val left = (box.centerX() - pillW * 0.5f)
+            .coerceIn(laneMinLeft, clampedMaxLeft)
+            .coerceIn(marginPx, max(marginPx, canvasW - pillW - marginPx))
+        val top = (box.centerY() - pillH * 0.5f)
+            .coerceIn(marginPx, max(marginPx, canvasH - pillH - marginPx))
+
+        return PreparedPill(
+            displayText = displayText,
+            initialBox = BoxF(left, top, left + pillW, top + pillH),
+            fillLayout = fitted.layout,
+            textSizePx = fitted.textSizePx,
+            typeface = chosenTypeface,
+            resolvedTextColor = resolvedTextColor,
+            strokePx = strokePx,
+            maxLines = maxLines,
+            palette = palette,
+            masterAlpha = masterAlpha
+        )
+    }
+
+    private fun drawPreparedPill(
+        canvas: Canvas,
+        pill: PreparedPill,
+        finalBox: BoxF,
+        cfg: OverlayConfig,
+        cornerRadiusPx: Float
+    ) {
+        pillRect.set(finalBox.left, finalBox.top, finalBox.right, finalBox.bottom)
+
+        // Draw opaque or translucent backdrop cover (100% opacity = exact 255 alpha -> ZERO bleed-through!)
+        val bgAlpha = (255f * pill.palette.effectiveOpacity * pill.masterAlpha)
+            .roundToInt().coerceIn(0, 255)
+        bgPaint.color = Color.argb(
+            bgAlpha,
+            Color.red(pill.palette.bgRgb),
+            Color.green(pill.palette.bgRgb),
+            Color.blue(pill.palette.bgRgb)
+        )
+        canvas.drawRoundRect(pillRect, cornerRadiusPx, cornerRadiusPx, bgPaint)
+
+        // Optional crisp hairline border for readability over noisy game visuals
+        if (cfg.showBorderGlow && pill.palette.borderAlpha > 0) {
+            val borderAlpha = (pill.palette.borderAlpha * pill.masterAlpha).roundToInt().coerceIn(0, 255)
+            borderPaint.color = Color.argb(
+                borderAlpha,
+                Color.red(pill.palette.borderRgb),
+                Color.green(pill.palette.borderRgb),
+                Color.blue(pill.palette.borderRgb)
+            )
+            canvas.drawRoundRect(pillRect, cornerRadiusPx, cornerRadiusPx, borderPaint)
+        }
+
+        // Restore exact paint attributes for this pill before drawing StaticLayout
+        textPaint.typeface = pill.typeface
+        textPaint.textSize = pill.textSizePx
+        textPaint.color = pill.resolvedTextColor
+        textPaint.alpha = (255 * pill.masterAlpha).roundToInt().coerceIn(0, 255)
+
+        if (pill.strokePx <= 0f && pill.palette.useSoftShadow) {
+            val shadowColor = if (colorLuminance(pill.resolvedTextColor) >= 0.42f) {
+                Color.argb((175 * pill.masterAlpha).roundToInt(), 0, 0, 0)
             } else {
-                Color.argb((130 * masterAlpha).roundToInt(), 255, 255, 255)
+                Color.argb((130 * pill.masterAlpha).roundToInt(), 255, 255, 255)
             }
             textPaint.setShadowLayer(2.0f * density, 0f, 0.8f * density, shadowColor)
         } else {
             textPaint.clearShadowLayer()
         }
 
-        val strokeExtraW = if (strokePx > 0f) ceil(strokePx).toInt() else 0
-        val fitted = fitTextLayout(
-            text = item.translatedText,
-            preferredWidth = targetTextAreaW,
-            maxWidth = max(targetTextAreaW, maxPillW - padH * 2f - strokeExtraW),
-            boxHeight = rawH,
-            textScale = cfg.textScale,
-            extraLayoutPadPx = strokeExtraW
-        )
-
-        val actualTextW = fitted.actualWidth + strokeExtraW
-        val actualTextH = fitted.layout.height.toFloat() + strokeExtraW * 0.4f
-
-        val pillW = max(minPillW, actualTextW + padH * 2f).coerceAtMost(canvasW - 8f * density)
-        val pillH = max(rawH + padV * 1.6f, actualTextH + padV * 2f)
-
-        val centerX = box.centerX()
-        val centerY = box.centerY()
-
-        var left = centerX - pillW * 0.5f
-        var top = centerY - pillH * 0.5f
-        left = left.coerceIn(4f * density, max(4f * density, canvasW - pillW - 4f * density))
-        top = top.coerceIn(4f * density, max(4f * density, canvasH - pillH - 4f * density))
-
-        pillRect.set(left, top, left + pillW, top + pillH)
-
-        // Draw opaque or translucent backdrop cover (100% opacity = exact 255 alpha -> ZERO bleed-through!)
-        val bgAlpha = (255f * palette.effectiveOpacity * masterAlpha)
-            .roundToInt().coerceIn(0, 255)
-        bgPaint.color = Color.argb(
-            bgAlpha,
-            Color.red(palette.bgRgb),
-            Color.green(palette.bgRgb),
-            Color.blue(palette.bgRgb)
-        )
-        canvas.drawRoundRect(pillRect, cornerRadiusPx, cornerRadiusPx, bgPaint)
-
-        // Optional crisp hairline border for readability over noisy game visuals
-        if (cfg.showBorderGlow && palette.borderAlpha > 0) {
-            val borderAlpha = (palette.borderAlpha * masterAlpha).roundToInt().coerceIn(0, 255)
-            borderPaint.color = Color.argb(
-                borderAlpha,
-                Color.red(palette.borderRgb),
-                Color.green(palette.borderRgb),
-                Color.blue(palette.borderRgb)
-            )
-            canvas.drawRoundRect(pillRect, cornerRadiusPx, cornerRadiusPx, borderPaint)
-        }
-
         // Draw translated text centered inside pill (2-pass rounded stroke outline + crisp fill)
         canvas.save()
-        val textOriginX = pillRect.left + (pillRect.width() - fitted.layout.width) * 0.5f
-        val textOriginY = pillRect.top + (pillRect.height() - fitted.layout.height) * 0.5f
+        canvas.clipRect(pillRect)
+        val textOriginX = pillRect.left + (pillRect.width() - pill.fillLayout.width) * 0.5f
+        val textOriginY = pillRect.top + (pillRect.height() - pill.fillLayout.height) * 0.5f
         canvas.translate(textOriginX, textOriginY)
 
-        if (strokePx > 0f) {
-            val outlineRgb = if (colorLuminance(resolvedTextColor) >= 0.42f) {
+        if (pill.strokePx > 0f) {
+            val outlineRgb = if (colorLuminance(pill.resolvedTextColor) >= 0.42f) {
                 Color.rgb(6, 8, 13)
             } else {
                 Color.rgb(248, 250, 252)
             }
-            strokeTextPaint.textSize = textPaint.textSize
-            strokeTextPaint.strokeWidth = strokePx
+            strokeTextPaint.typeface = pill.typeface
+            strokeTextPaint.textSize = pill.textSizePx
+            strokeTextPaint.strokeWidth = pill.strokePx
             strokeTextPaint.color = outlineRgb
-            strokeTextPaint.alpha = (242 * masterAlpha).roundToInt().coerceIn(0, 255)
-            val strokeLayout = buildLayout(item.translatedText, fitted.layout.width, strokeTextPaint)
+            strokeTextPaint.alpha = (242 * pill.masterAlpha).roundToInt().coerceIn(0, 255)
+            val strokeLayout = buildLayout(pill.displayText, pill.fillLayout.width, strokeTextPaint, pill.maxLines)
             strokeLayout.draw(canvas)
         }
 
-        fitted.layout.draw(canvas)
+        pill.fillLayout.draw(canvas)
         canvas.restore()
     }
 
@@ -435,7 +616,8 @@ class TranslationOverlayView(
 
     private data class FittedLayout(
         val layout: StaticLayout,
-        val actualWidth: Float
+        val actualWidth: Float,
+        val textSizePx: Float
     )
 
     private fun fitTextLayout(
@@ -443,34 +625,36 @@ class TranslationOverlayView(
         preferredWidth: Float,
         maxWidth: Float,
         boxHeight: Float,
+        maxAllowedHeight: Float,
+        minFontSp: Float,
         textScale: Float,
-        extraLayoutPadPx: Int
+        extraLayoutPadPx: Int,
+        maxLines: Int
     ): FittedLayout {
-        val minTextPx = spToPx(9.5f) * textScale.coerceAtLeast(0.8f)
-        val maxTextPx = (min(boxHeight * 0.80f, spToPx(28f)) * textScale).coerceAtLeast(minTextPx)
+        val minTextPx = spToPx(minFontSp) * textScale.coerceIn(0.75f, 1.10f)
+        val maxTextPx = (min(boxHeight * 0.78f, spToPx(24f)) * textScale).coerceAtLeast(minTextPx)
 
         // First try single-line at desired size inside maxWidth
         textPaint.textSize = maxTextPx
         val singleLineWidth = textPaint.measureText(text)
         if (singleLineWidth <= maxWidth) {
             val w = max(1, singleLineWidth.roundToInt() + 2 + extraLayoutPadPx)
-            val layout = buildLayout(text, w, textPaint)
-            return FittedLayout(layout, singleLineWidth)
+            val layout = buildLayout(text, w, textPaint, maxLines)
+            return FittedLayout(layout, singleLineWidth, maxTextPx)
         }
 
-        // Otherwise binary-search the largest font size that fits cleanly inside (maxWidth, maxAllowedHeight)
-        val maxAllowedH = max(boxHeight * 1.45f, spToPx(18f) * 2.2f)
+        // Binary-search the largest font size that fits cleanly inside (maxWidth, maxAllowedHeight, maxLines)
         val layoutWidth = max(1, maxWidth.roundToInt() + extraLayoutPadPx)
 
         var low = minTextPx
         var high = maxTextPx
         var bestSize = minTextPx
 
-        repeat(6) {
+        repeat(7) {
             val mid = (low + high) * 0.5f
             textPaint.textSize = mid
-            val candidate = buildLayout(text, layoutWidth, textPaint)
-            if (candidate.height <= maxAllowedH) {
+            val candidate = buildLayout(text, layoutWidth, textPaint, Int.MAX_VALUE)
+            if (candidate.height <= maxAllowedHeight && candidate.lineCount <= maxLines) {
                 bestSize = mid
                 low = mid
             } else {
@@ -479,20 +663,28 @@ class TranslationOverlayView(
         }
 
         textPaint.textSize = bestSize
-        val finalLayout = buildLayout(text, layoutWidth, textPaint)
+        val finalLayout = buildLayout(text, layoutWidth, textPaint, maxLines)
         var maxLineW = 0f
         for (i in 0 until finalLayout.lineCount) {
             maxLineW = max(maxLineW, finalLayout.getLineWidth(i))
         }
-        return FittedLayout(finalLayout, min(maxWidth, max(preferredWidth * 0.6f, maxLineW)))
+        return FittedLayout(
+            layout = finalLayout,
+            actualWidth = min(maxWidth, max(preferredWidth * 0.55f, maxLineW)),
+            textSizePx = bestSize
+        )
     }
 
-    private fun buildLayout(text: String, widthPx: Int, paint: TextPaint): StaticLayout {
-        return StaticLayout.Builder.obtain(text, 0, text.length, paint, max(1, widthPx))
+    private fun buildLayout(text: String, widthPx: Int, paint: TextPaint, maxLines: Int): StaticLayout {
+        val builder = StaticLayout.Builder.obtain(text, 0, text.length, paint, max(1, widthPx))
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
             .setIncludePad(false)
-            .setLineSpacing(0f, 1.04f)
-            .build()
+            .setLineSpacing(0f, 1.02f)
+        if (maxLines in 1..10) {
+            builder.setMaxLines(maxLines)
+            builder.setEllipsize(TextUtils.TruncateAt.END)
+        }
+        return builder.build()
     }
 
     private fun drawFocusBrackets(canvas: Canvas, rect: RectF) {

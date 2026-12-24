@@ -93,6 +93,64 @@ enum class TextOutlineStyle(val displayName: String, val shortName: String, val 
 }
 
 /**
+ * Controls how tightly translated pills conform to compact game buttons vs spacious reading boxes.
+ */
+enum class BubbleSizeMode(
+    val displayName: String,
+    val shortName: String,
+    val description: String,
+    val maxWidthExpansionRatio: Float,
+    val maxExtraWidthDp: Float,
+    val padScale: Float,
+    val minFontSp: Float,
+    val maxLinesCompact: Int
+) {
+    COMPACT_TIGHT(
+        displayName = "Tight / Game UI (No Overlap)",
+        shortName = "Tight",
+        description = "Locks bubbles tightly to buttons & dense HUDs with auto-condensed shrink-to-fit text and minimal padding.",
+        maxWidthExpansionRatio = 1.16f,
+        maxExtraWidthDp = 22f,
+        padScale = 0.58f,
+        minFontSp = 6.8f,
+        maxLinesCompact = 2
+    ),
+    BALANCED(
+        displayName = "Balanced (Games & Web)",
+        shortName = "Balanced",
+        description = "Moderate bubble room with smart neighbor clamping and 2D overlap avoidance.",
+        maxWidthExpansionRatio = 1.32f,
+        maxExtraWidthDp = 46f,
+        padScale = 0.85f,
+        minFontSp = 8.0f,
+        maxLinesCompact = 3
+    ),
+    COMFORTABLE(
+        displayName = "Comfortable (Articles & Dialogue)",
+        shortName = "Large",
+        description = "Generous pill room and larger text for sparse dialogue boxes and long articles.",
+        maxWidthExpansionRatio = 1.48f,
+        maxExtraWidthDp = 76f,
+        padScale = 1.05f,
+        minFontSp = 9.0f,
+        maxLinesCompact = 4
+    )
+}
+
+/**
+ * Optional filter to hide microscopic bottom-of-screen legal/ICP footnotes on dense game splash screens.
+ */
+enum class ClutterFilterMode(
+    val displayName: String,
+    val shortName: String,
+    val minBoxHeightDp: Float
+) {
+    SHOW_ALL("Show All Text", "All", 0f),
+    SKIP_TINY_PRINT("Skip Tiny Footnotes", "No Tiny", 11.5f),
+    BUTTONS_AND_HEADERS("Buttons & Headers Only", "Major", 16.5f)
+}
+
+/**
  * Controls how OCR text hierarchy is grouped into floating translation pills.
  */
 enum class TextGranularity(val displayName: String, val shortName: String) {
@@ -103,8 +161,8 @@ enum class TextGranularity(val displayName: String, val shortName: String) {
 
 /**
  * Balances fluid motion-tracking accuracy against battery life on 120 Hz displays (e.g. S25 Ultra).
- * All profiles automatically enter Active Motion Burst mode (~30 Hz) ONLY while pixels are moving,
- * and drop to [idlePollIntervalMs] with zero optical-flow/OCR work when the screen is static.
+ * With v1.3.0 zero-copy RGBA-buffer 1D-projection optical flow (<2 ms/frame), active tracking runs
+ * at 50–60 Hz ONLY while pixels are moving and drops to [idlePollIntervalMs] when static.
  */
 enum class TrackingProfile(
     val displayName: String,
@@ -118,28 +176,28 @@ enum class TrackingProfile(
     BALANCED(
         displayName = "Balanced Fluid (Recommended)",
         shortName = "Balanced",
-        ocrIntervalMs = 580L,
-        activeMotionIntervalMs = 34L, // ~30 Hz during scroll/motion, drops to 300ms when static!
+        ocrIntervalMs = 620L,
+        activeMotionIntervalMs = 20L, // ~50 Hz zero-copy optical flow during scroll, drops to 300ms when static!
         idlePollIntervalMs = 300L,
-        springStiffness = 34f,
+        springStiffness = 48f,
         sceneChangeThreshold = 0.055f
     ),
     GAMING_FLUID(
-        displayName = "Ultra-Fluid Gaming (Fast Lock)",
+        displayName = "Ultra-Fluid 60Hz Lock (Gaming)",
         shortName = "Fluid",
-        ocrIntervalMs = 400L,
-        activeMotionIntervalMs = 26L, // ~38 Hz during active game motion!
+        ocrIntervalMs = 440L,
+        activeMotionIntervalMs = 16L, // ~60 Hz zero-copy optical flow during active motion!
         idlePollIntervalMs = 220L,
-        springStiffness = 44f,
+        springStiffness = 62f,
         sceneChangeThreshold = 0.045f
     ),
     BATTERY_SAVER(
         displayName = "Ultra Low Battery (Reading)",
         shortName = "Eco",
         ocrIntervalMs = 1100L,
-        activeMotionIntervalMs = 66L,
+        activeMotionIntervalMs = 38L,
         idlePollIntervalMs = 450L,
-        springStiffness = 24f,
+        springStiffness = 32f,
         sceneChangeThreshold = 0.08f
     )
 }
@@ -189,8 +247,12 @@ data class OverlayConfig(
     val textColor: OverlayTextColor = OverlayTextColor.AUTO_CONTRAST,
     val outlineStyle: TextOutlineStyle = TextOutlineStyle.CRISP,
     val textScale: Float = 1.0f,          // 0.75f .. 1.45f
-    val pillPaddingDp: Float = 5.5f,      // 2f .. 12f extra cover padding over source text
-    val cornerRadiusDp: Float = 7f,       // 2f .. 16f
+    val bubbleSizeMode: BubbleSizeMode = BubbleSizeMode.COMPACT_TIGHT,
+    val bubbleWidthScale: Float = 1.0f,   // 0.70f .. 1.35f user-adjustable bubble size multiplier
+    val clutterFilter: ClutterFilterMode = ClutterFilterMode.SHOW_ALL,
+    val conciseUiMode: Boolean = true,    // Tighter, cleaner translated labels for compact buttons
+    val pillPaddingDp: Float = 4.5f,      // 1.5f .. 10f extra cover padding over source text
+    val cornerRadiusDp: Float = 6f,       // 2f .. 16f
     val granularity: TextGranularity = TextGranularity.LINE,
     val trackingProfile: TrackingProfile = TrackingProfile.BALANCED,
     val captureStrategy: CaptureStrategy = CaptureStrategy.AUTO_SMART,

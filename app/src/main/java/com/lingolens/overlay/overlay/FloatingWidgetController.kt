@@ -25,6 +25,8 @@ import android.widget.TextView
 import com.lingolens.overlay.compat.CrashDiagnostics
 import com.lingolens.overlay.compat.DeviceCompat
 import com.lingolens.overlay.data.SettingsRepository
+import com.lingolens.overlay.model.BubbleSizeMode
+import com.lingolens.overlay.model.ClutterFilterMode
 import com.lingolens.overlay.model.LanguageCatalog
 import com.lingolens.overlay.model.OverlayConfig
 import com.lingolens.overlay.model.OverlayFontFamily
@@ -603,6 +605,70 @@ class FloatingWidgetController(
                 }
             })
         })
+
+        // 6b. Live Bubble Size Slider (70%..135%, lets users shrink bubbles in tight game menus!)
+        val bubblePct = (config.bubbleWidthScale * 100).roundToInt().coerceIn(70, 135)
+        val bubbleLabel = makeSectionLabel("Bubble Size: $bubblePct% (${config.bubbleSizeMode.shortName})")
+        root.addView(bubbleLabel)
+        root.addView(SeekBar(context).apply {
+            max = 65 // 70..135
+            progress = (bubblePct - 70).coerceIn(0, 65)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val pct = progress + 70
+                    bubbleLabel.text = "Bubble Size: $pct% (${config.bubbleSizeMode.shortName})"
+                    if (fromUser) {
+                        settingsRepository.update { it.copy(bubbleWidthScale = pct / 100f) }
+                    }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {
+                    isDraggingSlider = true
+                }
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    isDraggingSlider = false
+                }
+            })
+        })
+
+        // 6c. Dense Game UI Quick-Cycle Row (Fit Mode / Clutter Filter / Tighter Labels)
+        val layoutRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(4), 0, dp(6))
+        }
+        layoutRow.addView(
+            makePillButton(
+                label = "Fit: ${config.bubbleSizeMode.shortName}",
+                active = config.bubbleSizeMode == BubbleSizeMode.COMPACT_TIGHT,
+                weight = 1f
+            ) {
+                val entries = BubbleSizeMode.entries
+                val next = entries[(entries.indexOf(config.bubbleSizeMode) + 1) % entries.size]
+                settingsRepository.update { it.copy(bubbleSizeMode = next) }
+            }
+        )
+        layoutRow.addView(makeSpacer(dp(5)))
+        layoutRow.addView(
+            makePillButton(
+                label = "Hide: ${config.clutterFilter.shortName}",
+                active = config.clutterFilter != ClutterFilterMode.SHOW_ALL,
+                weight = 1f
+            ) {
+                val entries = ClutterFilterMode.entries
+                val next = entries[(entries.indexOf(config.clutterFilter) + 1) % entries.size]
+                settingsRepository.update { it.copy(clutterFilter = next) }
+            }
+        )
+        layoutRow.addView(makeSpacer(dp(5)))
+        layoutRow.addView(
+            makePillButton(
+                label = if (config.conciseUiMode) "Short: ON" else "Short: OFF",
+                active = config.conciseUiMode,
+                weight = 1f
+            ) {
+                settingsRepository.update { it.copy(conciseUiMode = !it.conciseUiMode) }
+            }
+        )
+        root.addView(layoutRow)
 
         // 7. Live Typography Quick-Cycle Controls (Font, Weight, Text Color, Outline)
         root.addView(makeSectionLabel("Font & Anti-Bleed Readability"))
